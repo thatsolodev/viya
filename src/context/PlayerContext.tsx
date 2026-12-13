@@ -1,0 +1,1815 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
+import { LIKED_PLAYLIST_TEMPLATE } from '../data/catalog';
+import { readPersisted, readWebSync, removePersisted, writePersisted } from '../utils/storage';
+import { Album, AppRoute, AppSettings, Artist, JamSession, ListeningRecord, Playlist, RepeatMode, Track } from '../types/music';
+import { streamPlayer } from '../audio/streamPlayer';
+import { ytIframePlayer } from '../audio/ytIframePlayer';
+import {
+  ResolvedAudioCandidate,
+  TrackMatchRecord,
+  fetchYouTubeAudioCandidates,
+  resolveTrackToYouTube,
+} from '../services/youtubeMusicService';
+import { fetchSaavnStreamForTrack } from '../services/saavnService';
+import {
+  SpotifySearchResults,
+  discoverSpotifyCatalog,
+  fetchSpotifyAlbumTracks,
+  fetchSpotifyArtistDetails,
+  fetchSpotifyPlaylistTracks,
+} from '../services/spotifyService';
+import {
+  MoreLikeRecommendation,
+  buildMeldSongRadioQueue,
+  generateMeldHomeRecommendations,
+} from '../services/recommendationEngine';
+
+const FALLBACK_TRACK: Track = {
+  id: 'loading-track',
+  title: 'Discovering music…',
+  artistId: 'loading-artist',
+  artistName: 'Spotify Discovery',
+  albumId: 'loading-album',
+  albumTitle: 'Viya',
+  durationSec: 200,
+  artworkUrl: '',
+  accentColor: '#2E6F5E',
+  plays: '0',
+  releaseYear: 2025,
+  synthRootHz: 220,
+  synthChord: [220, 261.63, 329.63, 392],
+};
+
+interface PlayerContextValue {
+  // Navigation
+  route: AppRoute;
+  navigate: (next: AppRoute) => void;
+  goBack: () => void;
+  goForward: () => void;
+  canGoBack: boolean;
+  canGoForward: boolean;
+
+  // Live Spotify Discovery Catalog
+  catalogTracks: Track[];
+  catalogAlbums: Album[];
+  catalogArtists: Artist[];
+  catalogPlaylists: Playlist[];
+  isCatalogLoading: boolean;
+  registerDiscoveryResults: (results: SpotifySearchResults) => void;
+  ensurePlaylistLoaded: (playlistId: string) => Promise<void>;
+  ensureAlbumLoaded: (albumId: string) => Promise<void>;
+  ensureArtistLoaded: (artistId: string) => Promise<void>;
+
+  // Playback state
+  currentTrack: Track;
+  isPlaying: boolean;
+  positionSec: number;
+  durationSec: number;
+  volume: number;
+  isMuted: boolean;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  queue: Track[];
+  upNext: Track[];
+  isNowPlayingModalOpen: boolean;
+  setNowPlayingModalOpen: (open: boolean) => void;
+  isResolvingStream: boolean;
+  activeMatch: TrackMatchRecord | null;
+  playlistPickerTrack: Track | null;
+  setPlaylistPickerTrack: (track: Track | null) => void;
+  createUserPlaylist: (name: string, initialTrack?: Track) => Playlist;
+  toggleTrackInPlaylist: (playlistId: string, track: Track) => void;
+
+  // Meld-powered Spotify recommendations
+  moreLikeSection: MoreLikeRecommendation | null;
+  newReleasesForYou: Album[];
+  finishAlbums: Album[];
+  isRecommendationsLoading: boolean;
+
+  // Song Radio, Jam, Sleep Timer & Notices
+  radioSeed: Track | null;
+  startSongRadio: (track: Track) => void;
+  toggleSongRadio: (track: Track) => void;
+  stopRadio: () => void;
+  jamSession: JamSession | null;
+  isJamModalOpen: boolean;
+  setJamModalOpen: (open: boolean) => void;
+  startAudioJam: () => void;
+  joinAudioJam: (code: string) => boolean;
+  leaveAudioJam: () => void;
+  sleepEndTime: number | null;
+  sleepRemainingMin: number | null;
+  setSleepTimer: (minutes: number | null) => void;
+  notice: string | null;
+  notify: (message: string) => void;
+
+  // Playback actions
+  playTrack: (track: Track, collectionTracks?: Track[], options?: { keepRadio?: boolean }) => void;
+  playCollection: (trackIds: string[], startIndex?: number) => void;
+  togglePlayPause: () => void;
+  nextTrack: () => void;
+  prevTrack: () => void;
+  seekTo: (seconds: number) => void;
+  setVolume: (vol: number) => void;
+  toggleMute: () => void;
+  toggleShuffle: () => void;
+  cycleRepeatMode: () => void;
+  addToQueue: (track: Track) => void;
+  removeFromQueue: (trackId: string) => void;
+  clearUpNext: () => void;
+  loadMoreQueue: () => Promise<void>;
+  isLoadingMoreQueue: boolean;
+
+  // Library & user collections
+  likedTrackIds: string[];
+  toggleLikeTrack: (trackId: string) => void;
+  isTrackLiked: (trackId: string) => boolean;
+  savedAlbumIds: string[];
+  toggleSaveAlbum: (albumId: string) => void;
+  followedArtistIds: string[];
+  toggleFollowArtist: (artistId: string) => void;
+  recentlyPlayedTrackIds: string[];
+  recentlyPlayedTracks: Track[];
+  clearRecentlyPlayed: () => void;
+
+  // Playlist import
+  isImportModalOpen: boolean;
+  setImportModalOpen: (open: boolean) => void;
+  addImportedPlaylist: (playlist: Playlist, tracks: Track[]) => void;
+
+  // First-time onboarding & taste preferences
+  onboardingReady: boolean;
+  onboardingCompleted: boolean;
+  preferredLanguages: string[];
+  completeOnboarding: (languages: string[], artists: Artist[]) => void;
+  skipOnboarding: () => void;
+  reopenOnboarding: () => void;
+
+  // Settings
+  settings: AppSettings;
+  updateSettings: (patch: Partial<AppSettings>) => void;
+
+  // Catalog helpers
+  getTrackById: (id: string) => Track | undefined;
+  getAlbumById: (id: string) => Album | undefined;
+  getArtistById: (id: string) => Artist | undefined;
+  getPlaylistById: (id: string) => Playlist | undefined;
+}
+
+const PlayerContext = createContext<PlayerContextValue | null>(null);
+
+const INITIAL_SETTINGS: AppSettings = {
+  audioQuality: 'high',
+  crossfadeSeconds: 4,
+  gaplessPlayback: true,
+  normalizeVolume: true,
+  showExplicit: true,
+  compactLibrary: false,
+  hardwareAcceleration: true,
+};
+
+function mergeById<T extends { id: string }>(prev: T[], incoming: T[]): T[] {
+  if (!incoming.length) return prev;
+  const map = new Map<string, T>();
+  for (const item of prev) map.set(item.id, item);
+  for (const item of incoming) {
+    const existing = map.get(item.id);
+    if (!existing) {
+      map.set(item.id, item);
+    } else {
+      map.set(item.id, { ...existing, ...item });
+    }
+  }
+  return Array.from(map.values());
+}
+
+export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  // Navigation stack (atomic state to prevent history/index desync)
+  const [navState, setNavState] = useState<{ history: AppRoute[]; index: number }>({
+    history: [{ name: 'home' }],
+    index: 0,
+  });
+  const history = navState.history;
+  const historyIndex = navState.index;
+  const route = history[historyIndex];
+
+  const navigate = useCallback((next: AppRoute) => {
+    setNavState((prev) => {
+      const current = prev.history[prev.index];
+      if (
+        current &&
+        current.name === next.name &&
+        ('id' in current ? current.id : undefined) === ('id' in next ? next.id : undefined)
+      ) {
+        return prev;
+      }
+      const trimmed = prev.history.slice(0, prev.index + 1);
+      return {
+        history: [...trimmed, next],
+        index: trimmed.length,
+      };
+    });
+  }, []);
+
+  const goBack = useCallback(() => {
+    setNavState((prev) => ({
+      ...prev,
+      index: Math.max(0, prev.index - 1),
+    }));
+  }, []);
+
+  const goForward = useCallback(() => {
+    setNavState((prev) => ({
+      ...prev,
+      index: Math.min(prev.history.length - 1, prev.index + 1),
+    }));
+  }, []);
+
+  // Live Spotify Discovery Catalog + persisted user playlists
+  const [userPlaylists, setUserPlaylists] = useState<Playlist[]>(() =>
+    readWebSync<Playlist[]>('viya_user_playlists_v1', [])
+  );
+  const [catalogTracks, setCatalogTracks] = useState<Track[]>([]);
+  const [catalogAlbums, setCatalogAlbums] = useState<Album[]>([]);
+  const [catalogArtists, setCatalogArtists] = useState<Artist[]>([]);
+  const [catalogPlaylists, setCatalogPlaylists] = useState<Playlist[]>(() => [
+    LIKED_PLAYLIST_TEMPLATE,
+    ...readWebSync<Playlist[]>('viya_user_playlists_v1', []),
+  ]);
+  const [isCatalogLoading, setIsCatalogLoading] = useState(true);
+
+  // Restore saved playback state on launch
+  const savedPlayback = useMemo(() => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        const raw = window.localStorage.getItem('viya_playback_v1');
+        if (raw) {
+          return JSON.parse(raw) as {
+            queue?: Track[];
+            currentIndex?: number;
+            positionSec?: number;
+            shuffle?: boolean;
+            repeatMode?: RepeatMode;
+            volume?: number;
+          };
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return null;
+  }, []);
+
+  // Playback state
+  const [queue, setQueue] = useState<Track[]>(() =>
+    Array.isArray(savedPlayback?.queue) ? savedPlayback.queue : []
+  );
+  const [currentIndex, setCurrentIndex] = useState(() =>
+    typeof savedPlayback?.currentIndex === 'number' ? savedPlayback.currentIndex : 0
+  );
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [positionSec, setPositionSec] = useState(() =>
+    typeof savedPlayback?.positionSec === 'number' && savedPlayback.positionSec > 0
+      ? savedPlayback.positionSec
+      : 0
+  );
+  const [volume, setVolumeState] = useState(() =>
+    typeof savedPlayback?.volume === 'number' ? savedPlayback.volume : 0.75
+  );
+  const [isMuted, setIsMuted] = useState(false);
+  const [shuffle, setShuffle] = useState(() => Boolean(savedPlayback?.shuffle));
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(
+    () => savedPlayback?.repeatMode || 'off'
+  );
+  const [isNowPlayingModalOpen, setNowPlayingModalOpen] = useState(false);
+  const [isResolvingStream, setIsResolvingStream] = useState(false);
+  const [activeMatch, setActiveMatch] = useState<TrackMatchRecord | null>(null);
+  const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
+  const [streamActive, setStreamActive] = useState(false);
+  const [resolvedDurationSec, setResolvedDurationSec] = useState<number | null>(null);
+  const [matchRevision, setMatchRevision] = useState(0);
+
+  // Song Radio, Jam, Sleep Timer & Notices
+  const [radioSeed, setRadioSeed] = useState<Track | null>(null);
+  const [jamSession, setJamSession] = useState<JamSession | null>(null);
+  const [isJamModalOpen, setJamModalOpen] = useState(false);
+  const [sleepEndTime, setSleepEndTime] = useState<number | null>(null);
+  const [sleepNow, setSleepNow] = useState(() => Date.now());
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const notify = useCallback((message: string) => {
+    setNotice(message);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      setNotice(null);
+    }, 3000);
+  }, []);
+
+  // Library state
+  const [likedTrackIds, setLikedTrackIds] = useState<string[]>(() =>
+    readWebSync<string[]>('viya_liked_tracks_v1', [])
+  );
+  const [savedAlbumIds, setSavedAlbumIds] = useState<string[]>(() =>
+    readWebSync<string[]>('viya_saved_albums_v1', [])
+  );
+  const [followedArtistIds, setFollowedArtistIds] = useState<string[]>(() =>
+    readWebSync<string[]>('viya_followed_artists_v1', [])
+  );
+  const [recentlyPlayedTracks, setRecentlyPlayedTracks] = useState<Track[]>(() =>
+    readWebSync<Track[]>('viya_recently_played_v1', [])
+  );
+  const recentlyPlayedTrackIds = useMemo(
+    () => recentlyPlayedTracks.map((t) => t.id),
+    [recentlyPlayedTracks]
+  );
+  const [listeningHistory, setListeningHistory] = useState<ListeningRecord[]>(() =>
+    readWebSync<ListeningRecord[]>('viya_listening_history_v1', [])
+  );
+  const [moreLikeSection, setMoreLikeSection] = useState<MoreLikeRecommendation | null>(null);
+  const [newReleasesForYou, setNewReleasesForYou] = useState<Album[]>([]);
+  const [finishAlbums, setFinishAlbums] = useState<Album[]>([]);
+  const [isRecommendationsLoading, setIsRecommendationsLoading] = useState(false);
+  const [isImportModalOpen, setImportModalOpen] = useState(false);
+  const [onboardingReady, setOnboardingReady] = useState(() => Platform.OS === 'web');
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(() =>
+    readWebSync<boolean>('viya_onboarding_completed_v1', false)
+  );
+  const [preferredLanguages, setPreferredLanguages] = useState<string[]>(() =>
+    readWebSync<string[]>('viya_preferred_languages_v1', [])
+  );
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...INITIAL_SETTINGS,
+    ...readWebSync<Partial<AppSettings>>('viya_app_settings_v1', {}),
+  }));
+
+function mergeIfMissing<T extends { id: string }>(prev: T[], incoming: T[]): T[] {
+  if (!incoming.length) return prev;
+  const map = new Map<string, T>();
+  for (const item of prev) map.set(item.id, item);
+  for (const item of incoming) {
+    if (!map.has(item.id)) map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+function deriveAlbumsFromTracks(tracks: Track[]): Album[] {
+  const map = new Map<string, Album>();
+  for (const t of tracks) {
+    if (!t.albumId || map.has(t.albumId)) continue;
+    map.set(t.albumId, {
+      id: t.albumId,
+      title: t.albumTitle || t.title,
+      artistId: t.artistId,
+      artistName: t.artistName,
+      releaseYear: t.releaseYear || 2025,
+      artworkUrl: t.artworkUrl,
+      accentColor: t.accentColor,
+      trackIds: [],
+      genre: 'Spotify',
+    });
+  }
+  return Array.from(map.values());
+}
+
+function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
+  const map = new Map<string, Artist>();
+  for (const t of tracks) {
+    if (!t.artistId || map.has(t.artistId)) continue;
+    map.set(t.artistId, {
+      id: t.artistId,
+      name: t.artistName,
+      imageUrl: t.artworkUrl,
+      monthlyListeners: 'Spotify Artist',
+      verified: true,
+      genres: ['Spotify'],
+      bio: `${t.artistName} on Spotify.`,
+      accentColor: t.accentColor,
+    });
+  }
+  return Array.from(map.values());
+}
+
+  const registerDiscoveryResults = useCallback((results: SpotifySearchResults) => {
+    setCatalogTracks((prev) => mergeById(prev, results.tracks));
+    setCatalogAlbums((prev) => {
+      const withExplicit = mergeById(prev, results.albums);
+      return mergeIfMissing(withExplicit, deriveAlbumsFromTracks(results.tracks));
+    });
+    setCatalogArtists((prev) => {
+      const withExplicit = mergeById(prev, results.artists);
+      return mergeIfMissing(withExplicit, deriveArtistsFromTracks(results.tracks));
+    });
+    setCatalogPlaylists((prev) => mergeById(prev, results.playlists));
+  }, []);
+
+  // Ensure persisted recently played tracks (and their albums/artists) are available in catalog
+  useEffect(() => {
+    if (recentlyPlayedTracks.length > 0) {
+      setCatalogTracks((prev) => mergeById(prev, recentlyPlayedTracks));
+      setCatalogAlbums((prev) =>
+        mergeIfMissing(prev, deriveAlbumsFromTracks(recentlyPlayedTracks))
+      );
+      setCatalogArtists((prev) =>
+        mergeIfMissing(prev, deriveArtistsFromTracks(recentlyPlayedTracks))
+      );
+    }
+  }, []);
+
+  // Restore persisted imported playlists, tracks, and native AsyncStorage state on mount
+  const userPlaybackInteractedRef = useRef(false);
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [
+        storedTracks,
+        storedPlaylists,
+        nativeRecent,
+        nativeHistory,
+        nativeOnboarding,
+        nativeLangs,
+        nativeSettings,
+        nativePlayback,
+        nativeLiked,
+        nativeSavedAlbums,
+        nativeFollowed,
+        nativeUserPlaylists,
+      ] = await Promise.all([
+        readPersisted<Track[]>('viya_imported_tracks_v1'),
+        readPersisted<Playlist[]>('viya_imported_playlists_v1'),
+        Platform.OS !== 'web' ? readPersisted<Track[]>('viya_recently_played_v1') : Promise.resolve(null),
+        Platform.OS !== 'web'
+          ? readPersisted<ListeningRecord[]>('viya_listening_history_v1')
+          : Promise.resolve(null),
+        Platform.OS !== 'web'
+          ? readPersisted<boolean>('viya_onboarding_completed_v1')
+          : Promise.resolve(null),
+        Platform.OS !== 'web'
+          ? readPersisted<string[]>('viya_preferred_languages_v1')
+          : Promise.resolve(null),
+        Platform.OS !== 'web'
+          ? readPersisted<Partial<AppSettings>>('viya_app_settings_v1')
+          : Promise.resolve(null),
+        Platform.OS !== 'web'
+          ? readPersisted<{
+              queue?: Track[];
+              currentIndex?: number;
+              positionSec?: number;
+              shuffle?: boolean;
+              repeatMode?: RepeatMode;
+              volume?: number;
+            }>('viya_playback_v1')
+          : Promise.resolve(null),
+        Platform.OS !== 'web' ? readPersisted<string[]>('viya_liked_tracks_v1') : Promise.resolve(null),
+        Platform.OS !== 'web' ? readPersisted<string[]>('viya_saved_albums_v1') : Promise.resolve(null),
+        Platform.OS !== 'web' ? readPersisted<string[]>('viya_followed_artists_v1') : Promise.resolve(null),
+        Platform.OS !== 'web' ? readPersisted<Playlist[]>('viya_user_playlists_v1') : Promise.resolve(null),
+      ]);
+      if (!active) return;
+
+      if (storedTracks && storedTracks.length > 0) {
+        setCatalogTracks((prev) => mergeById(prev, storedTracks));
+      }
+      if (storedPlaylists && storedPlaylists.length > 0) {
+        setCatalogPlaylists((prev) => mergeById(prev, storedPlaylists));
+      }
+      if (nativeUserPlaylists && nativeUserPlaylists.length > 0) {
+        setUserPlaylists(nativeUserPlaylists);
+        setCatalogPlaylists((prev) => mergeById(prev, nativeUserPlaylists));
+      }
+      if (nativeRecent && nativeRecent.length > 0) {
+        setRecentlyPlayedTracks(nativeRecent);
+        setCatalogTracks((prev) => mergeById(prev, nativeRecent));
+      }
+      if (nativeHistory && nativeHistory.length > 0) {
+        setListeningHistory(nativeHistory);
+      }
+      if (nativeOnboarding !== null) {
+        setOnboardingCompleted(Boolean(nativeOnboarding));
+      }
+      if (nativeLangs && nativeLangs.length > 0) {
+        setPreferredLanguages(nativeLangs);
+      }
+      if (nativeSettings) {
+        setSettings((prev) => ({ ...prev, ...nativeSettings }));
+      }
+      if (nativeLiked && nativeLiked.length > 0) {
+        setLikedTrackIds(nativeLiked);
+      }
+      if (nativeSavedAlbums && nativeSavedAlbums.length > 0) {
+        setSavedAlbumIds(nativeSavedAlbums);
+      }
+      if (nativeFollowed && nativeFollowed.length > 0) {
+        setFollowedArtistIds(nativeFollowed);
+      }
+      if (
+        nativePlayback &&
+        Array.isArray(nativePlayback.queue) &&
+        nativePlayback.queue.length > 0 &&
+        !userPlaybackInteractedRef.current
+      ) {
+        setCatalogTracks((prev) => mergeById(prev, nativePlayback.queue!));
+        setQueue(nativePlayback.queue);
+        setCurrentIndex(
+          typeof nativePlayback.currentIndex === 'number'
+            ? Math.max(0, Math.min(nativePlayback.currentIndex, nativePlayback.queue.length - 1))
+            : 0
+        );
+        if (typeof nativePlayback.positionSec === 'number' && nativePlayback.positionSec > 0) {
+          setPositionSec(nativePlayback.positionSec);
+          positionSecRef.current = nativePlayback.positionSec;
+        }
+        if (typeof nativePlayback.shuffle === 'boolean') setShuffle(nativePlayback.shuffle);
+        if (nativePlayback.repeatMode) setRepeatMode(nativePlayback.repeatMode);
+        if (typeof nativePlayback.volume === 'number') setVolumeState(nativePlayback.volume);
+      }
+      setOnboardingReady(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Initial Spotify discovery on mount — replaces placeholder catalog
+  useEffect(() => {
+    let active = true;
+    setIsCatalogLoading(true);
+    discoverSpotifyCatalog(preferredLanguages)
+      .then((res) => {
+        if (!active) return;
+        registerDiscoveryResults(res);
+        if (res.tracks.length > 0) {
+          setQueue((prev) => (prev.length === 0 ? res.tracks : prev));
+        }
+        if (res.albums.length > 0) {
+          setSavedAlbumIds((prev) =>
+            prev.length === 0 ? res.albums.slice(0, 3).map((a) => a.id) : prev
+          );
+        }
+        if (res.artists.length > 0) {
+          setFollowedArtistIds((prev) =>
+            prev.length === 0 ? res.artists.slice(0, 3).map((a) => a.id) : prev
+          );
+        }
+      })
+      .catch(() => {
+        if (active) notify("Couldn't connect to Spotify");
+      })
+      .finally(() => {
+        if (active) setIsCatalogLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [registerDiscoveryResults, notify]);
+
+  const ensurePlaylistLoaded = useCallback(
+    async (playlistId: string) => {
+      if (playlistId === 'playlist-liked') return;
+      const pl = catalogPlaylists.find((p) => p.id === playlistId);
+      if (pl && pl.trackIds.length > 0) return;
+      try {
+        const tracks = await fetchSpotifyPlaylistTracks(playlistId);
+        if (tracks.length === 0) return;
+        setCatalogTracks((prev) => mergeById(prev, tracks));
+        setCatalogPlaylists((prev) =>
+          prev.map((p) =>
+            p.id === playlistId ? { ...p, trackIds: tracks.map((t) => t.id) } : p
+          )
+        );
+      } catch {
+        // ignore fetch error
+      }
+    },
+    [catalogPlaylists]
+  );
+
+  const ensureAlbumLoaded = useCallback(
+    async (albumId: string) => {
+      let album = catalogAlbums.find((a) => a.id === albumId);
+      if (!album) {
+        const matchingTracks = [...catalogTracks, ...queue, ...recentlyPlayedTracks].filter(
+          (t) => t.albumId === albumId
+        );
+        if (matchingTracks.length > 0) {
+          album = deriveAlbumsFromTracks(matchingTracks)[0];
+          if (album) {
+            album = { ...album, trackIds: matchingTracks.map((t) => t.id) };
+            setCatalogAlbums((prev) => mergeIfMissing(prev, [album!]));
+          }
+        }
+      }
+      if (!album || album.id.startsWith('album-')) return;
+      if (album.trackIds.length > 1) return;
+      try {
+        const tracks = await fetchSpotifyAlbumTracks(album);
+        if (tracks.length === 0) return;
+        setCatalogTracks((prev) => mergeById(prev, tracks));
+        setCatalogAlbums((prev) =>
+          prev.map((a) =>
+            a.id === albumId ? { ...a, trackIds: tracks.map((t) => t.id) } : a
+          )
+        );
+      } catch {
+        // ignore fetch error
+      }
+    },
+    [catalogAlbums, catalogTracks, queue, recentlyPlayedTracks]
+  );
+
+  const ensureArtistLoaded = useCallback(
+    async (artistId: string) => {
+      const artist = catalogArtists.find((a) => a.id === artistId);
+      if (!artist) return;
+      const existing = catalogTracks.filter((t) => t.artistId === artistId);
+      if (existing.length >= 3) return;
+      try {
+        const details = await fetchSpotifyArtistDetails(artist);
+        if (details.tracks.length > 0) {
+          setCatalogTracks((prev) => mergeById(prev, details.tracks));
+        }
+        if (details.albums.length > 0) {
+          setCatalogAlbums((prev) => mergeById(prev, details.albums));
+        }
+        if (details.bio || details.listeners) {
+          setCatalogArtists((prev) =>
+            prev.map((a) =>
+              a.id === artistId
+                ? {
+                    ...a,
+                    bio: details.bio || a.bio,
+                    monthlyListeners: details.listeners || a.monthlyListeners,
+                  }
+                : a
+            )
+          );
+        }
+      } catch {
+        // ignore fetch error
+      }
+    },
+    [catalogArtists, catalogTracks]
+  );
+
+  const currentTrack = queue[currentIndex] || catalogTracks[0] || FALLBACK_TRACK;
+  const activeDurationSec = resolvedDurationSec ?? currentTrack.durationSec;
+  const crossfadeFactor = useMemo(() => {
+    if (!isPlaying || settings.crossfadeSeconds <= 0 || activeDurationSec <= 0) return 1;
+    const remaining = activeDurationSec - positionSec;
+    if (remaining > 0 && remaining <= settings.crossfadeSeconds) {
+      return Math.max(0.15, remaining / settings.crossfadeSeconds);
+    }
+    return 1;
+  }, [isPlaying, settings.crossfadeSeconds, activeDurationSec, positionSec]);
+  const baseVolume = isMuted ? 0 : settings.normalizeVolume ? Math.min(1, volume * 0.88) : volume;
+  const effectiveVolume = baseVolume * crossfadeFactor;
+
+  const recordRecentlyPlayed = useCallback(
+    (trackOrId: Track | string) => {
+      const track =
+        typeof trackOrId === 'string'
+          ? catalogTracks.find((t) => t.id === trackOrId) || queue.find((t) => t.id === trackOrId)
+          : trackOrId;
+      if (!track || track.id === 'loading-track') return;
+
+      setRecentlyPlayedTracks((prev) => {
+        const next = [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 30);
+        writePersisted('viya_recently_played_v1', next);
+        return next;
+      });
+
+      const now = Date.now();
+      const twoWeeksAgo = now - 14 * 24 * 60 * 60 * 1000;
+      setListeningHistory((prev) => {
+        const existing = prev.find((r) => r.trackId === track.id);
+        const next = existing
+          ? prev.map((r) =>
+              r.trackId === track.id
+                ? {
+                    ...r,
+                    plays: r.plays + 1,
+                    recentPlays: (r.lastPlayedAt >= twoWeeksAgo ? r.recentPlays : 0) + 1,
+                    lastPlayedAt: now,
+                  }
+                : r
+            )
+          : [
+              {
+                trackId: track.id,
+                title: track.title,
+                artistId: track.artistId,
+                artistName: track.artistName,
+                albumId: track.albumId,
+                albumTitle: track.albumTitle,
+                plays: 1,
+                recentPlays: 1,
+                lastPlayedAt: now,
+              },
+              ...prev,
+            ].slice(0, 200);
+        writePersisted('viya_listening_history_v1', next);
+        return next;
+      });
+    },
+    [catalogTracks, queue]
+  );
+
+  const clearRecentlyPlayed = useCallback(() => {
+    setRecentlyPlayedTracks([]);
+    removePersisted('viya_recently_played_v1');
+    notify('Cleared recently played');
+  }, [notify]);
+
+  const lastAutoRecordedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isPlaying || currentTrack.id === 'loading-track') return;
+    if (lastAutoRecordedIdRef.current === currentTrack.id) return;
+    lastAutoRecordedIdRef.current = currentTrack.id;
+    recordRecentlyPlayed(currentTrack);
+  }, [isPlaying, currentTrack, recordRecentlyPlayed]);
+
+  // Refresh Meld-powered Spotify recommendations when catalog or taste signals change
+  useEffect(() => {
+    if (isCatalogLoading) return;
+    if (catalogArtists.length === 0 && listeningHistory.length === 0) return;
+
+    let active = true;
+    const timer = setTimeout(() => {
+      setIsRecommendationsLoading(true);
+      generateMeldHomeRecommendations({
+        listeningHistory,
+        followedArtistIds,
+        likedTrackIds,
+        catalogArtists,
+        catalogTracks,
+      })
+        .then((res) => {
+          if (!active) return;
+          if (res.mixTracks.length > 0) {
+            setCatalogTracks((prev) => mergeById(prev, res.mixTracks));
+          }
+          if (res.discoveredArtists.length > 0) {
+            setCatalogArtists((prev) => mergeById(prev, res.discoveredArtists));
+          }
+          if (res.newReleases.length > 0 || res.finishAlbums.length > 0) {
+            setCatalogAlbums((prev) => mergeById(prev, [...res.newReleases, ...res.finishAlbums]));
+          }
+          if (res.dailyMixes.length > 0) {
+            setCatalogPlaylists((prev) => {
+              const nonDaily = prev.filter((p) => !p.id.startsWith('daily-mix-'));
+              return mergeById(nonDaily, res.dailyMixes);
+            });
+          }
+          setMoreLikeSection(res.moreLike);
+          setNewReleasesForYou(res.newReleases);
+          setFinishAlbums(res.finishAlbums);
+        })
+        .catch(() => {
+          // keep existing recommendations on error
+        })
+        .finally(() => {
+          if (active) setIsRecommendationsLoading(false);
+        });
+    }, 350);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    isCatalogLoading,
+    listeningHistory.length,
+    followedArtistIds.length,
+    likedTrackIds.length,
+    catalogArtists.length,
+  ]);
+
+  const nextTrackRef = useRef<() => void>(() => {});
+  const prevTrackRef = useRef<() => void>(() => {});
+  const activeYoutubeIdRef = useRef<string | null>(null);
+  const fallbackStreamsRef = useRef<ResolvedAudioCandidate[]>([]);
+  const triedYoutubeFallbackRef = useRef(false);
+  const currentTrackRef = useRef<Track>(FALLBACK_TRACK);
+  currentTrackRef.current = currentTrack;
+  const loadedTrackKeyRef = useRef<string | null>(null);
+  const activeEngineRef = useRef<'stream' | 'yt' | null>(null);
+  const positionSecRef = useRef(0);
+  positionSecRef.current = positionSec;
+  const effectiveVolumeRef = useRef(effectiveVolume);
+  effectiveVolumeRef.current = effectiveVolume;
+
+  // Configure native background audio mode and request Android notification permission on launch
+  useEffect(() => {
+    void streamPlayer.ensureNativeAudioReady();
+  }, []);
+
+  // Wire real HTML5 / native expo-audio stream player + YouTube IFrame fallback callbacks
+  useEffect(() => {
+    streamPlayer.setCallbacks({
+      onTimeUpdate: (sec) => {
+        setPositionSec(sec);
+      },
+      onDuration: (dur) => {
+        setResolvedDurationSec(dur);
+      },
+      onEnded: () => {
+        nextTrackRef.current();
+      },
+      onNext: () => {
+        nextTrackRef.current();
+      },
+      onPrevious: () => {
+        prevTrackRef.current();
+      },
+      onPlayingChange: (playing) => {
+        setIsPlaying(playing);
+      },
+      onError: (errMsg) => {
+        const trackSnap = currentTrackRef.current;
+        const resumeAt = positionSecRef.current;
+
+        // 1. Try next buffered stream candidate (ANDROID_VR / IOS HLS / IOS adaptive)
+        const nextCandidate = fallbackStreamsRef.current.shift();
+        if (nextCandidate) {
+          streamPlayer.loadAndPlay(
+            nextCandidate.url,
+            effectiveVolumeRef.current,
+            {
+              title: trackSnap.title,
+              artist: trackSnap.artistName,
+              albumTitle: trackSnap.albumTitle,
+              artworkUrl: trackSnap.artworkUrl || undefined,
+            },
+            resumeAt,
+            nextCandidate.headers
+          );
+          return;
+        }
+
+        // 2. If Saavn failed before YouTube was tried on native, resolve YouTube candidates now
+        if (Platform.OS !== 'web' && !triedYoutubeFallbackRef.current) {
+          triedYoutubeFallbackRef.current = true;
+          void (async () => {
+            try {
+              const match = await resolveTrackToYouTube(trackSnap);
+              if (currentTrackRef.current.id !== trackSnap.id) return;
+              if (match) {
+                setActiveMatch(match);
+                activeYoutubeIdRef.current = match.youtubeId;
+                const ytCandidates = await fetchYouTubeAudioCandidates(
+                  match.youtubeId,
+                  settings.audioQuality
+                );
+                if (currentTrackRef.current.id !== trackSnap.id) return;
+                const first = ytCandidates[0];
+                fallbackStreamsRef.current = ytCandidates.slice(1);
+                if (first) {
+                  streamPlayer.loadAndPlay(
+                    first.url,
+                    effectiveVolumeRef.current,
+                    {
+                      title: trackSnap.title,
+                      artist: trackSnap.artistName,
+                      albumTitle: trackSnap.albumTitle,
+                      artworkUrl: trackSnap.artworkUrl || undefined,
+                    },
+                    resumeAt,
+                    first.headers
+                  );
+                  return;
+                }
+              }
+            } catch {
+              // fall through to error notification
+            }
+            activeEngineRef.current = null;
+            setStreamActive(false);
+            setIsPlaying(false);
+            notify(errMsg ? `Playback error: ${errMsg}` : 'Audio stream unavailable on this track');
+          })();
+          return;
+        }
+
+        // 3. On Web, fall back to YouTube IFrame Player
+        const vid = activeYoutubeIdRef.current;
+        streamPlayer.clear();
+        if (Platform.OS === 'web' && vid) {
+          activeEngineRef.current = 'yt';
+          ytIframePlayer.loadAndPlay(vid, effectiveVolumeRef.current, resumeAt).then((ok) => {
+            if (!ok) setStreamActive(false);
+          });
+        } else {
+          activeEngineRef.current = null;
+          setStreamActive(false);
+          setIsPlaying(false);
+          notify(errMsg ? `Playback error: ${errMsg}` : 'Audio stream unavailable on this track');
+        }
+      },
+    });
+
+    ytIframePlayer.setCallbacks({
+      onTimeUpdate: (sec) => {
+        if (sec === 0 && positionSecRef.current > 2) return;
+        setPositionSec(sec);
+      },
+      onDuration: (dur) => {
+        setResolvedDurationSec(dur);
+      },
+      onEnded: () => {
+        nextTrackRef.current();
+      },
+      onError: () => {
+        setStreamActive(false);
+      },
+    });
+  }, []);
+
+  // Reset loaded track state only when the actual track, version, or audio quality changes
+  useEffect(() => {
+    const key = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}`;
+    if (loadedTrackKeyRef.current && loadedTrackKeyRef.current !== key) {
+      loadedTrackKeyRef.current = null;
+      activeEngineRef.current = null;
+      setResolvedDurationSec(null);
+      setStreamActive(false);
+      ytIframePlayer.stop();
+      streamPlayer.clear();
+    }
+  }, [currentTrack.id, matchRevision, settings.audioQuality]);
+
+  // Play / Pause / Load current track without resetting position on pause-resume
+  useEffect(() => {
+    if (currentTrack.id === FALLBACK_TRACK.id) return;
+
+    if (!isPlaying) {
+      streamPlayer.pause();
+      ytIframePlayer.pause();
+      return;
+    }
+
+    const key = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}`;
+    if (loadedTrackKeyRef.current === key && activeEngineRef.current) {
+      if (activeEngineRef.current === 'stream') {
+        streamPlayer.play();
+      } else {
+        ytIframePlayer.play();
+      }
+      return;
+    }
+
+    let cancelled = false;
+    fallbackStreamsRef.current = [];
+    triedYoutubeFallbackRef.current = false;
+    setIsResolvingStream(true);
+    setStreamActive(false);
+    ytIframePlayer.stop();
+    streamPlayer.pause();
+
+    (async () => {
+      try {
+        const resumeAt = positionSecRef.current;
+
+        // On native Android/iOS, try direct Saavn AAC stream first when a high/medium official match exists
+        if (Platform.OS !== 'web') {
+          const saavnUrl = await fetchSaavnStreamForTrack(currentTrack, settings.audioQuality);
+          if (cancelled) return;
+          if (
+            saavnUrl &&
+            streamPlayer.loadAndPlay(
+              saavnUrl,
+              effectiveVolume,
+              {
+                title: currentTrack.title,
+                artist: currentTrack.artistName,
+                albumTitle: currentTrack.albumTitle,
+                artworkUrl: currentTrack.artworkUrl || undefined,
+              },
+              resumeAt
+            )
+          ) {
+            loadedTrackKeyRef.current = key;
+            activeEngineRef.current = 'stream';
+            setStreamActive(true);
+            setIsResolvingStream(false);
+            return;
+          }
+        }
+
+        triedYoutubeFallbackRef.current = true;
+        const match = await resolveTrackToYouTube(currentTrack);
+        if (cancelled) return;
+        setActiveMatch(match);
+        activeYoutubeIdRef.current = match?.youtubeId ?? null;
+
+        if (match) {
+          if (match.confidence === 'low') {
+            notify(`Matched "${match.youtubeTitle}"`);
+          }
+          const candidates = await fetchYouTubeAudioCandidates(
+            match.youtubeId,
+            settings.audioQuality
+          );
+          if (cancelled) return;
+
+          const firstCandidate = candidates[0];
+          fallbackStreamsRef.current = candidates.slice(1);
+
+          if (
+            firstCandidate &&
+            streamPlayer.loadAndPlay(
+              firstCandidate.url,
+              effectiveVolume,
+              {
+                title: currentTrack.title,
+                artist: currentTrack.artistName,
+                albumTitle: currentTrack.albumTitle,
+                artworkUrl: currentTrack.artworkUrl || undefined,
+              },
+              resumeAt,
+              firstCandidate.headers
+            )
+          ) {
+            loadedTrackKeyRef.current = key;
+            activeEngineRef.current = 'stream';
+            setStreamActive(true);
+            setIsResolvingStream(false);
+            queue.slice(currentIndex + 1, currentIndex + 3).forEach((upcoming, offset) => {
+              resolveTrackToYouTube(upcoming)
+                .then((upcomingMatch) => {
+                  if (settings.gaplessPlayback && offset === 0 && upcomingMatch) {
+                    return fetchYouTubeAudioCandidates(upcomingMatch.youtubeId, settings.audioQuality);
+                  }
+                  return null;
+                })
+                .catch(() => {});
+            });
+            return;
+          }
+
+          // Direct stream unavailable: use YouTube IFrame Player at saved position
+          const ytOk = await ytIframePlayer.loadAndPlay(
+            match.youtubeId,
+            effectiveVolume,
+            resumeAt
+          );
+          if (!cancelled && ytOk) {
+            loadedTrackKeyRef.current = key;
+            activeEngineRef.current = 'yt';
+            setStreamActive(true);
+            setIsResolvingStream(false);
+            return;
+          }
+        }
+
+        if (!cancelled) {
+          setStreamActive(false);
+          setIsResolvingStream(false);
+          notify('Could not load audio stream for this track');
+        }
+      } catch {
+        if (!cancelled) {
+          setStreamActive(false);
+          setIsResolvingStream(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isPlaying, currentTrack.id, matchRevision, settings.audioQuality]);
+
+  // Sync volume changes without re-resolving the stream
+  useEffect(() => {
+    streamPlayer.setVolume(effectiveVolume);
+    ytIframePlayer.setVolume(effectiveVolume);
+  }, [effectiveVolume]);
+
+  useEffect(() => {
+    return () => {
+      streamPlayer.clear();
+      ytIframePlayer.stop();
+    };
+  }, []);
+
+  const refillInFlightRef = useRef(false);
+  const [isLoadingMoreQueue, setIsLoadingMoreQueue] = useState(false);
+
+  const refillEndlessQueue = useCallback(
+    async (seedTrack: Track) => {
+      if (refillInFlightRef.current || seedTrack.id === FALLBACK_TRACK.id) return;
+      refillInFlightRef.current = true;
+      setIsLoadingMoreQueue(true);
+      try {
+        const { queue: relatedQueue, discoveredArtists } = await buildMeldSongRadioQueue(
+          seedTrack,
+          catalogTracks
+        );
+        if (discoveredArtists.length > 0) {
+          setCatalogArtists((prev) => mergeById(prev, discoveredArtists));
+        }
+        const pool = relatedQueue.length > 1 ? relatedQueue : catalogTracks;
+        if (pool.length > 0) {
+          setCatalogTracks((prev) => mergeById(prev, pool));
+          setQueue((prev) => {
+            const recentIds = new Set(prev.slice(-20).map((t) => t.id));
+            const fresh = pool.filter((t) => !recentIds.has(t.id));
+            const toAppend = (fresh.length > 0 ? fresh : pool.filter((t) => t.id !== seedTrack.id)).slice(0, 12);
+            if (toAppend.length === 0) return prev;
+            return [...prev, ...toAppend];
+          });
+        }
+      } catch {
+        setQueue((prev) => {
+          const recentIds = new Set(prev.slice(-20).map((t) => t.id));
+          const fresh = catalogTracks.filter((t) => !recentIds.has(t.id));
+          const toAppend = (fresh.length > 0 ? fresh : catalogTracks).slice(0, 10);
+          return toAppend.length > 0 ? [...prev, ...toAppend] : prev;
+        });
+      } finally {
+        refillInFlightRef.current = false;
+        setIsLoadingMoreQueue(false);
+      }
+    },
+    [catalogTracks]
+  );
+
+  const loadMoreQueue = useCallback(async () => {
+    const tailTrack = queue[queue.length - 1] || currentTrack;
+    await refillEndlessQueue(tailTrack);
+  }, [queue, currentTrack, refillEndlessQueue]);
+
+  // Persist playback state (current track at index 0 + upNext, positionSec) on web and native
+  useEffect(() => {
+    if (queue.length === 0 || currentTrack.id === FALLBACK_TRACK.id) return;
+    const saveState = () => {
+      const slicedQueue = queue.slice(currentIndex, currentIndex + 40);
+      writePersisted('viya_playback_v1', {
+        queue: slicedQueue,
+        currentIndex: 0,
+        positionSec: positionSecRef.current,
+        shuffle,
+        repeatMode,
+        volume,
+      });
+    };
+    saveState();
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.addEventListener('beforeunload', saveState);
+      return () => window.removeEventListener('beforeunload', saveState);
+    }
+
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        saveState();
+      }
+    });
+    return () => sub.remove();
+  }, [queue, currentIndex, currentTrack.id, positionSec, shuffle, repeatMode, volume]);
+
+  // Keep queue endlessly stocked when <= 2 tracks remain ahead
+  useEffect(() => {
+    if (currentTrack.id === FALLBACK_TRACK.id || queue.length === 0) return;
+    const remaining = queue.length - 1 - currentIndex;
+    if (remaining <= 2) {
+      refillEndlessQueue(currentTrack);
+    }
+  }, [queue.length, currentIndex, currentTrack, refillEndlessQueue]);
+
+  const nextTrack = useCallback(() => {
+    if (repeatMode === 'one') {
+      setPositionSec(0);
+      setIsPlaying(true);
+      return;
+    }
+
+    if (shuffle && queue.length > 1) {
+      setCurrentIndex((prevIdx) => {
+        let nextIdx = Math.floor(Math.random() * queue.length);
+        if (nextIdx === prevIdx) {
+          nextIdx = (prevIdx + 1) % queue.length;
+        }
+        return nextIdx;
+      });
+      setPositionSec(0);
+      setIsPlaying(true);
+      return;
+    }
+
+    if (currentIndex + 1 < queue.length) {
+      setCurrentIndex((prevIdx) => prevIdx + 1);
+      setPositionSec(0);
+      setIsPlaying(true);
+      return;
+    }
+
+    if (repeatMode === 'all') {
+      setCurrentIndex(0);
+      setPositionSec(0);
+      setIsPlaying(true);
+      return;
+    }
+
+    // Endless queue: append fresh tracks when reaching the end instead of stopping
+    const recentIds = new Set(queue.slice(-12).map((t) => t.id));
+    const fresh = catalogTracks.filter((t) => !recentIds.has(t.id));
+    const nextBatch = (fresh.length > 0 ? fresh : catalogTracks.filter((t) => t.id !== currentTrack.id)).slice(0, 8);
+    if (nextBatch.length > 0) {
+      setQueue((prev) => [...prev, ...nextBatch]);
+      setCurrentIndex((prevIdx) => prevIdx + 1);
+      setPositionSec(0);
+      refillEndlessQueue(nextBatch[0]);
+    } else if (queue.length > 0) {
+      setCurrentIndex(0);
+      setPositionSec(0);
+    }
+  }, [queue, currentIndex, repeatMode, shuffle, catalogTracks, currentTrack, refillEndlessQueue]);
+
+  nextTrackRef.current = nextTrack;
+
+  useEffect(() => {
+    if (!isPlaying || streamActive) return;
+    const interval = setInterval(() => {
+      setPositionSec((prev) => {
+        if (prev + 1 >= activeDurationSec) {
+          nextTrackRef.current();
+          return 0;
+        }
+        return prev + 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [isPlaying, streamActive, activeDurationSec]);
+
+  useEffect(() => {
+    if (!sleepEndTime) return;
+    setSleepNow(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setSleepNow(now);
+      if (now >= sleepEndTime) {
+        setIsPlaying(false);
+        setSleepEndTime(null);
+        notify('Sleep timer ended');
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [sleepEndTime, notify]);
+
+  const sleepRemainingMin = useMemo(() => {
+    if (!sleepEndTime) return null;
+    const diff = sleepEndTime - sleepNow;
+    return diff > 0 ? Math.max(1, Math.ceil(diff / 60000)) : null;
+  }, [sleepEndTime, sleepNow]);
+
+  const setSleepTimer = useCallback(
+    (minutes: number | null) => {
+      if (!minutes) {
+        setSleepEndTime(null);
+        notify('Sleep timer off');
+        return;
+      }
+      setSleepEndTime(Date.now() + minutes * 60_000);
+      setSleepNow(Date.now());
+      notify(`Sleep timer set for ${minutes} min`);
+    },
+    [notify]
+  );
+
+  const prevTrack = useCallback(() => {
+    if (positionSec > 3) {
+      setPositionSec(0);
+      return;
+    }
+    setCurrentIndex((prevIdx) => {
+      const nextIdx = prevIdx > 0 ? prevIdx - 1 : Math.max(0, queue.length - 1);
+      return nextIdx;
+    });
+    setPositionSec(0);
+  }, [positionSec, queue]);
+  prevTrackRef.current = prevTrack;
+
+  const playTrack = useCallback(
+    (track: Track, collectionTracks?: Track[], options?: { keepRadio?: boolean }) => {
+      userPlaybackInteractedRef.current = true;
+      if (!settings.showExplicit && track.explicit) {
+        notify('Explicit content is disabled in Settings');
+        return;
+      }
+      streamPlayer.unlock();
+      if (!options?.keepRadio) {
+        setRadioSeed(null);
+      }
+      setCatalogTracks((prev) => mergeById(prev, [track]));
+      const filteredCollection = collectionTracks
+        ? settings.showExplicit
+          ? collectionTracks
+          : collectionTracks.filter((t) => !t.explicit)
+        : undefined;
+      if (filteredCollection && filteredCollection.length > 0) {
+        const idx = filteredCollection.findIndex((t) => t.id === track.id);
+        setQueue(filteredCollection);
+        setCurrentIndex(idx >= 0 ? idx : 0);
+      } else {
+        const existingIdx = queue.findIndex((t) => t.id === track.id);
+        if (existingIdx >= 0) {
+          setCurrentIndex(existingIdx);
+        } else {
+          setQueue((prev) => [track, ...prev]);
+          setCurrentIndex(0);
+        }
+      }
+      setPositionSec(0);
+      setIsPlaying(true);
+      lastAutoRecordedIdRef.current = track.id;
+      recordRecentlyPlayed(track);
+    },
+    [queue, recordRecentlyPlayed, settings.showExplicit, notify]
+  );
+
+  const playCollection = useCallback(
+    (trackIds: string[], startIndex = 0) => {
+      userPlaybackInteractedRef.current = true;
+      streamPlayer.unlock();
+      setRadioSeed(null);
+      const tracks = trackIds
+        .map((id) => catalogTracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t))
+        .filter((t) => settings.showExplicit || !t.explicit);
+      if (tracks.length === 0) {
+        if (!settings.showExplicit) notify('Explicit content is disabled in Settings');
+        return;
+      }
+      const safeIndex = Math.max(0, Math.min(startIndex, tracks.length - 1));
+      setQueue(tracks);
+      setCurrentIndex(safeIndex);
+      setPositionSec(0);
+      setIsPlaying(true);
+      lastAutoRecordedIdRef.current = tracks[safeIndex].id;
+      recordRecentlyPlayed(tracks[safeIndex]);
+    },
+    [catalogTracks, recordRecentlyPlayed, settings.showExplicit, notify]
+  );
+
+  const radioSeedRef = useRef<string | null>(null);
+
+  const startSongRadio = useCallback(
+    (track: Track) => {
+      const pool = catalogTracks.length > 0 ? catalogTracks : queue;
+      const sameArtist = pool.filter((t) => t.id !== track.id && t.artistId === track.artistId);
+      const others = pool
+        .filter((t) => t.id !== track.id && t.artistId !== track.artistId)
+        .sort(() => Math.random() - 0.5);
+      const initialQueue = [track, ...sameArtist, ...others];
+      radioSeedRef.current = track.id;
+      setRadioSeed(track);
+      setQueue(initialQueue);
+      setCurrentIndex(0);
+      setPositionSec(0);
+      setIsPlaying(true);
+      lastAutoRecordedIdRef.current = track.id;
+      recordRecentlyPlayed(track);
+      notify(`Playing ${track.title} radio`);
+
+      // Enrich radio queue using Meld's related artists & top tracks
+      buildMeldSongRadioQueue(track, pool)
+        .then(({ queue: meldQueue, discoveredArtists }) => {
+          if (radioSeedRef.current !== track.id || meldQueue.length <= 1) return;
+          setCatalogTracks((prev) => mergeById(prev, meldQueue));
+          if (discoveredArtists.length > 0) {
+            setCatalogArtists((prev) => mergeById(prev, discoveredArtists));
+          }
+          setQueue((prev) => {
+            const current = prev[0];
+            if (!current || current.id !== track.id) return prev;
+            return meldQueue;
+          });
+        })
+        .catch(() => {
+          // keep initial radio queue on error
+        });
+    },
+    [catalogTracks, queue, recordRecentlyPlayed, notify]
+  );
+
+  const stopRadio = useCallback(() => {
+    radioSeedRef.current = null;
+    setRadioSeed(null);
+    notify('Radio stopped');
+  }, [notify]);
+
+  const toggleSongRadio = useCallback(
+    (track: Track) => {
+      if (radioSeed && radioSeed.id === track.id) {
+        stopRadio();
+      } else {
+        startSongRadio(track);
+      }
+    },
+    [radioSeed, startSongRadio, stopRadio]
+  );
+
+  const startAudioJam = useCallback(() => {
+    const code = String(Math.floor(100000 + Math.random() * 900000));
+    setJamSession({ code, role: 'host', peersCount: 1 });
+    notify(`Jam started (${code})`);
+  }, [notify]);
+
+  const joinAudioJam = useCallback(
+    (rawCode: string) => {
+      const normalized = rawCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      if (normalized.length < 4) return false;
+      setJamSession({ code: normalized, role: 'listener', peersCount: 2 });
+      notify(`Joined Jam ${normalized}`);
+      return true;
+    },
+    [notify]
+  );
+
+  const leaveAudioJam = useCallback(() => {
+    setJamSession(null);
+    notify('Left Jam');
+  }, [notify]);
+
+  const togglePlayPause = useCallback(() => {
+    streamPlayer.unlock();
+    setIsPlaying((prev) => !prev);
+  }, []);
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      const clamped = Math.max(0, Math.min(activeDurationSec, Math.floor(seconds)));
+      positionSecRef.current = clamped;
+      setPositionSec(clamped);
+      streamPlayer.seek(clamped);
+      ytIframePlayer.seek(clamped);
+    },
+    [activeDurationSec]
+  );
+
+  const setVolume = useCallback((vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    setVolumeState(clamped);
+    if (clamped > 0) setIsMuted(false);
+    streamPlayer.setVolume(clamped);
+    ytIframePlayer.setVolume(clamped);
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => !prev);
+  }, []);
+
+  const toggleShuffle = useCallback(() => {
+    setShuffle((prev) => !prev);
+  }, []);
+
+  const cycleRepeatMode = useCallback(() => {
+    setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
+  }, []);
+
+  const addToQueue = useCallback(
+    (track: Track) => {
+      setCatalogTracks((prev) => mergeById(prev, [track]));
+      setQueue((prev) => {
+        const insertAt = currentIndex + 1;
+        const filtered = prev.filter((t, idx) => idx <= currentIndex || t.id !== track.id);
+        return [...filtered.slice(0, insertAt), track, ...filtered.slice(insertAt)];
+      });
+      notify('Added to queue');
+    },
+    [currentIndex, notify]
+  );
+
+  const removeFromQueue = useCallback(
+    (trackId: string) => {
+      setQueue((prev) => {
+        const idx = prev.findIndex((t, i) => i > currentIndex && t.id === trackId);
+        if (idx === -1) return prev;
+        return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
+      });
+    },
+    [currentIndex]
+  );
+
+  const clearUpNext = useCallback(() => {
+    setQueue((prev) => prev.slice(0, currentIndex + 1));
+  }, [currentIndex]);
+
+  const toggleLikeTrack = useCallback((trackId: string) => {
+    setLikedTrackIds((prev) => {
+      const next = prev.includes(trackId) ? prev.filter((id) => id !== trackId) : [trackId, ...prev];
+      writePersisted('viya_liked_tracks_v1', next);
+      return next;
+    });
+  }, []);
+
+  const persistUserPlaylists = useCallback((next: Playlist[]) => {
+    writePersisted('viya_user_playlists_v1', next);
+  }, []);
+
+  const createUserPlaylist = useCallback(
+    (rawName: string, initialTrack?: Track): Playlist => {
+      const title = rawName.trim() || `My Playlist #${userPlaylists.length + 1}`;
+      const newPlaylist: Playlist = {
+        id: `user-pl-${Date.now()}`,
+        title,
+        description: 'Created by you',
+        creator: 'You',
+        artworkUrl: initialTrack?.artworkUrl || '',
+        accentColor: initialTrack?.accentColor || '#2E6F5E',
+        trackIds: initialTrack ? [initialTrack.id] : [],
+        savesCount: '1',
+        category: 'user',
+      };
+      if (initialTrack) {
+        setCatalogTracks((prev) => mergeById(prev, [initialTrack]));
+      }
+      setUserPlaylists((prev) => {
+        const next = [newPlaylist, ...prev];
+        persistUserPlaylists(next);
+        return next;
+      });
+      setCatalogPlaylists((prev) => [prev[0], newPlaylist, ...prev.slice(1)]);
+      notify(
+        initialTrack
+          ? `Added "${initialTrack.title}" to "${title}"`
+          : `Created playlist "${title}"`
+      );
+      return newPlaylist;
+    },
+    [userPlaylists.length, persistUserPlaylists, notify]
+  );
+
+  const toggleTrackInPlaylist = useCallback(
+    (playlistId: string, track: Track) => {
+      setCatalogTracks((prev) => mergeById(prev, [track]));
+      if (playlistId === 'playlist-liked') {
+        const already = likedTrackIds.includes(track.id);
+        toggleLikeTrack(track.id);
+        notify(already ? 'Removed from Liked Songs' : 'Added to Liked Songs');
+        return;
+      }
+
+      let added = true;
+      let targetTitle = 'playlist';
+      setUserPlaylists((prev) => {
+        const next = prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          targetTitle = pl.title;
+          const exists = pl.trackIds.includes(track.id);
+          added = !exists;
+          return {
+            ...pl,
+            artworkUrl: pl.artworkUrl || track.artworkUrl,
+            trackIds: exists
+              ? pl.trackIds.filter((id) => id !== track.id)
+              : [...pl.trackIds, track.id],
+          };
+        });
+        persistUserPlaylists(next);
+        return next;
+      });
+
+      setCatalogPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          targetTitle = pl.title;
+          const exists = pl.trackIds.includes(track.id);
+          return {
+            ...pl,
+            artworkUrl: pl.artworkUrl || track.artworkUrl,
+            trackIds: exists
+              ? pl.trackIds.filter((id) => id !== track.id)
+              : [...pl.trackIds, track.id],
+          };
+        })
+      );
+      notify(added ? `Added to "${targetTitle}"` : `Removed from "${targetTitle}"`);
+    },
+    [likedTrackIds, toggleLikeTrack, persistUserPlaylists, notify]
+  );
+
+  const isTrackLiked = useCallback(
+    (trackId: string) => likedTrackIds.includes(trackId),
+    [likedTrackIds]
+  );
+
+  const toggleSaveAlbum = useCallback((albumId: string) => {
+    setSavedAlbumIds((prev) => {
+      const next = prev.includes(albumId) ? prev.filter((id) => id !== albumId) : [albumId, ...prev];
+      writePersisted('viya_saved_albums_v1', next);
+      return next;
+    });
+  }, []);
+
+  const toggleFollowArtist = useCallback((artistId: string) => {
+    setFollowedArtistIds((prev) => {
+      const next = prev.includes(artistId) ? prev.filter((id) => id !== artistId) : [artistId, ...prev];
+      writePersisted('viya_followed_artists_v1', next);
+      return next;
+    });
+  }, []);
+
+  const addImportedPlaylist = useCallback(
+    (playlist: Playlist, tracks: Track[]) => {
+      setCatalogTracks((prev) => mergeById(prev, tracks));
+      setCatalogAlbums((prev) => mergeIfMissing(prev, deriveAlbumsFromTracks(tracks)));
+      setCatalogArtists((prev) => mergeIfMissing(prev, deriveArtistsFromTracks(tracks)));
+      setCatalogPlaylists((prev) => mergeById(prev, [playlist]));
+      void Promise.all([
+        readPersisted<Playlist[]>('viya_imported_playlists_v1'),
+        readPersisted<Track[]>('viya_imported_tracks_v1'),
+      ]).then(([existingPlaylists, existingTracks]) => {
+        writePersisted(
+          'viya_imported_playlists_v1',
+          mergeById(existingPlaylists || [], [playlist])
+        );
+        writePersisted('viya_imported_tracks_v1', mergeById(existingTracks || [], tracks));
+      });
+      notify(`Imported "${playlist.title}"`);
+      navigate({ name: 'playlist', id: playlist.id });
+    },
+    [notify, navigate]
+  );
+
+  const completeOnboarding = useCallback(
+    (languages: string[], artists: Artist[]) => {
+      setOnboardingCompleted(true);
+      setPreferredLanguages(languages);
+      writePersisted('viya_onboarding_completed_v1', true);
+      writePersisted('viya_preferred_languages_v1', languages);
+      if (artists.length > 0) {
+        setCatalogArtists((prev) => mergeById(prev, artists));
+        setFollowedArtistIds(artists.map((a) => a.id));
+      }
+      if (languages.length > 0) {
+        discoverSpotifyCatalog(languages)
+          .then((res) => {
+            registerDiscoveryResults(res);
+          })
+          .catch(() => {});
+      }
+      notify('Recommendations updated');
+    },
+    [registerDiscoveryResults, notify]
+  );
+
+  const skipOnboarding = useCallback(() => {
+    setOnboardingCompleted(true);
+    writePersisted('viya_onboarding_completed_v1', true);
+  }, []);
+
+  const reopenOnboarding = useCallback(() => {
+    setOnboardingCompleted(false);
+    writePersisted('viya_onboarding_completed_v1', false);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      writePersisted('viya_app_settings_v1', next);
+      return next;
+    });
+  }, []);
+
+  const upNext = useMemo(() => queue.slice(currentIndex + 1), [queue, currentIndex]);
+
+  const getTrackById = useCallback(
+    (id: string) => catalogTracks.find((t) => t.id === id),
+    [catalogTracks]
+  );
+  const getAlbumById = useCallback(
+    (id: string) => {
+      const found = catalogAlbums.find((a) => a.id === id);
+      if (found) return found;
+      const matchingTracks = [...catalogTracks, ...queue, ...recentlyPlayedTracks].filter(
+        (t) => t.albumId === id
+      );
+      if (matchingTracks.length === 0) return undefined;
+      const derived = deriveAlbumsFromTracks(matchingTracks)[0];
+      return derived ? { ...derived, trackIds: matchingTracks.map((t) => t.id) } : undefined;
+    },
+    [catalogAlbums, catalogTracks, queue, recentlyPlayedTracks]
+  );
+  const getArtistById = useCallback(
+    (id: string) => catalogArtists.find((a) => a.id === id),
+    [catalogArtists]
+  );
+  const getPlaylistById = useCallback(
+    (id: string) => {
+      const found = catalogPlaylists.find((p) => p.id === id);
+      if (!found) return undefined;
+      if (found.id === 'playlist-liked') {
+        return { ...found, trackIds: likedTrackIds };
+      }
+      return found;
+    },
+    [catalogPlaylists, likedTrackIds]
+  );
+
+  const value: PlayerContextValue = {
+    route,
+    navigate,
+    goBack,
+    goForward,
+    canGoBack: historyIndex > 0,
+    canGoForward: historyIndex < history.length - 1,
+    catalogTracks,
+    catalogAlbums,
+    catalogArtists,
+    catalogPlaylists,
+    isCatalogLoading,
+    registerDiscoveryResults,
+    ensurePlaylistLoaded,
+    ensureAlbumLoaded,
+    ensureArtistLoaded,
+    currentTrack,
+    isPlaying,
+    positionSec,
+    durationSec: activeDurationSec,
+    volume,
+    isMuted,
+    shuffle,
+    repeatMode,
+    queue,
+    upNext,
+    isNowPlayingModalOpen,
+    setNowPlayingModalOpen,
+    isResolvingStream,
+    activeMatch,
+    moreLikeSection,
+    newReleasesForYou,
+    finishAlbums,
+    isRecommendationsLoading,
+    radioSeed,
+    startSongRadio,
+    toggleSongRadio,
+    stopRadio,
+    jamSession,
+    isJamModalOpen,
+    setJamModalOpen,
+    startAudioJam,
+    joinAudioJam,
+    leaveAudioJam,
+    sleepEndTime,
+    sleepRemainingMin,
+    setSleepTimer,
+    notice,
+    notify,
+    playTrack,
+    playCollection,
+    togglePlayPause,
+    nextTrack,
+    prevTrack,
+    seekTo,
+    setVolume,
+    toggleMute,
+    toggleShuffle,
+    cycleRepeatMode,
+    addToQueue,
+    removeFromQueue,
+    clearUpNext,
+    loadMoreQueue,
+    isLoadingMoreQueue,
+    likedTrackIds,
+    toggleLikeTrack,
+    playlistPickerTrack,
+    setPlaylistPickerTrack,
+    createUserPlaylist,
+    toggleTrackInPlaylist,
+    isTrackLiked,
+    savedAlbumIds,
+    toggleSaveAlbum,
+    followedArtistIds,
+    toggleFollowArtist,
+    recentlyPlayedTrackIds,
+    recentlyPlayedTracks,
+    clearRecentlyPlayed,
+    isImportModalOpen,
+    setImportModalOpen,
+    addImportedPlaylist,
+    onboardingReady,
+    onboardingCompleted,
+    preferredLanguages,
+    completeOnboarding,
+    skipOnboarding,
+    reopenOnboarding,
+    settings,
+    updateSettings,
+    getTrackById,
+    getAlbumById,
+    getArtistById,
+    getPlaylistById,
+  };
+
+  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;
+};
+
+export function usePlayer(): PlayerContextValue {
+  const ctx = useContext(PlayerContext);
+  if (!ctx) throw new Error('usePlayer must be used within PlayerProvider');
+  return ctx;
+}

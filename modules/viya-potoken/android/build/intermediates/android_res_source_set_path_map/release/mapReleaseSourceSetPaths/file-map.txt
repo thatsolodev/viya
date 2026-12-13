@@ -1,0 +1,9 @@
+expo.modules.viyapotoken.viya-potoken-pngs-0 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\build\generated\res\pngs\release
+expo.modules.viyapotoken.viya-potoken-updated_navigation_xml-1 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\build\generated\updated_navigation_xml\release
+expo.modules.viyapotoken.viya-potoken-mergeReleaseResources-2 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\build\intermediates\incremental\release\mergeReleaseResources\merged.dir
+expo.modules.viyapotoken.viya-potoken-mergeReleaseResources-3 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\build\intermediates\incremental\release\mergeReleaseResources\stripped.dir
+expo.modules.viyapotoken.viya-potoken-release-4 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\build\intermediates\merged_res\release\mergeReleaseResources
+expo.modules.viyapotoken.viya-potoken-release-5 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\build\intermediates\packaged_res\release\packageReleaseResources
+expo.modules.viyapotoken.viya-potoken-main-6 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\main\res
+expo.modules.viyapotoken.viya-potoken-release-7 C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\release\res
+gradleHome-0 C:\Users\Vishal Tyagi\.gradle

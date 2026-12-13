@@ -1,0 +1,6 @@
+[
+    {
+        "merged": "expo.modules.viyapotoken.viya-potoken-release-2:/xml/viya_network_security_config.xml",
+        "source": "expo.modules.viyapotoken.viya-potoken-main-3:/xml/viya_network_security_config.xml"
+    }
+]

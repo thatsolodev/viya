@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="expo.modules.viyapotoken" >
+
+    <uses-sdk android:minSdkVersion="24" />
+
+    <application android:networkSecurityConfig="@xml/viya_network_security_config" >
+        <service
+            android:name="expo.modules.viyapotoken.PoTokenService"
+            android:exported="false"
+            android:process=":potoken" />
+    </application>
+
+</manifest>

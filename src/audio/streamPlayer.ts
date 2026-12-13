@@ -1,0 +1,368 @@
+import { Platform } from 'react-native';
+import {
+  createAudioPlaylist,
+  requestNotificationPermissionsAsync,
+  setAudioModeAsync,
+  type AudioMetadata,
+  type AudioPlaylist,
+} from 'expo-audio';
+
+export interface StreamPlayerCallbacks {
+  onTimeUpdate: (positionSec: number) => void;
+  onDuration: (durationSec: number) => void;
+  onEnded: () => void;
+  onNext?: () => void;
+  onPrevious?: () => void;
+  onError: (errorMessage?: string) => void;
+  onPlayingChange?: (playing: boolean) => void;
+}
+
+const IOS_YT_USER_AGENT =
+  'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
+
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+class StreamAudioPlayer {
+  private audio: HTMLAudioElement | null = null;
+  private nativePlaylist: AudioPlaylist | null = null;
+  private nativeInitPromise: Promise<void> | null = null;
+  private nativeLoadNonce = 0;
+  private pendingNativePlay = false;
+  private suppressTrackChanged = false;
+  private lastNativePlaying: boolean | null = null;
+  private lastMetadata: AudioMetadata | undefined = undefined;
+  private currentUrl = '';
+  private pendingResumeSec = 0;
+  private unlocked = false;
+  private callbacks: StreamPlayerCallbacks | null = null;
+  private targetVolume = 0.75;
+
+  public setCallbacks(cb: StreamPlayerCallbacks) {
+    this.callbacks = cb;
+  }
+
+  /**
+   * Configures native background audio mode and requests Android 13+ notification
+   * permission so media controls appear in the notification bar and lock screen.
+   */
+  public async ensureNativeAudioReady(): Promise<void> {
+    if (Platform.OS === 'web') return;
+    if (this.nativeInitPromise) return this.nativeInitPromise;
+
+    this.nativeInitPromise = (async () => {
+      try {
+        await setAudioModeAsync({
+          playsInSilentMode: true,
+          shouldPlayInBackground: true,
+          interruptionMode: 'doNotMix',
+        });
+      } catch {
+        // Ignore audio mode errors on unsupported simulators
+      }
+
+      if (Platform.OS === 'android') {
+        void requestNotificationPermissionsAsync().catch(() => {});
+      }
+    })();
+
+    return this.nativeInitPromise;
+  }
+
+  private ensureNativePlaylist(sources: Array<{ uri: string; headers?: Record<string, string> }>): AudioPlaylist | null {
+    if (Platform.OS === 'web') return null;
+    if (this.nativePlaylist) {
+      try {
+        this.nativePlaylist.pause();
+        this.nativePlaylist.clearLockScreenControls();
+        this.nativePlaylist.destroy();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.nativePlaylist = null;
+    }
+
+    const playlist = createAudioPlaylist({
+      sources,
+      updateInterval: 500,
+      loop: 'none',
+    });
+    playlist.volume = this.targetVolume;
+    playlist.addListener('trackChanged', ({ previousIndex, currentIndex }) => {
+      if (this.suppressTrackChanged || !this.currentUrl) return;
+      if (previousIndex === 1 && currentIndex === 2) {
+        this.pendingNativePlay = false;
+        this.lastNativePlaying = false;
+        playlist.pause();
+        if (this.callbacks?.onNext) {
+          this.callbacks.onNext();
+        } else {
+          this.callbacks?.onEnded();
+        }
+      } else if (previousIndex === 1 && currentIndex === 0) {
+        this.pendingNativePlay = false;
+        this.lastNativePlaying = false;
+        playlist.pause();
+        this.callbacks?.onPrevious?.();
+      }
+    });
+    playlist.addListener('playlistStatusUpdate', (status) => {
+      if (status.currentIndex !== 1) return;
+      const rawErr = (status as { error?: string | { message?: string } }).error;
+      const statusErr = typeof rawErr === 'string' ? rawErr : rawErr?.message;
+      if (statusErr) {
+        this.pendingNativePlay = false;
+        this.callbacks?.onError(statusErr);
+        return;
+      }
+      if (Number.isFinite(status.currentTime)) {
+        this.callbacks?.onTimeUpdate(Math.floor(status.currentTime));
+      }
+      if (Number.isFinite(status.duration) && status.duration > 0) {
+        this.callbacks?.onDuration(Math.round(status.duration));
+      }
+      if (status.didJustFinish) {
+        this.pendingNativePlay = false;
+        this.lastNativePlaying = false;
+        this.callbacks?.onEnded();
+        return;
+      }
+      if (this.pendingNativePlay) {
+        if (status.playing) {
+          this.pendingNativePlay = false;
+        } else if (status.isLoaded && !status.isBuffering) {
+          playlist.play();
+        }
+      } else if (
+        status.isLoaded &&
+        this.lastNativePlaying !== null &&
+        status.playing !== this.lastNativePlaying
+      ) {
+        this.callbacks?.onPlayingChange?.(status.playing);
+      }
+      this.lastNativePlaying = status.playing;
+    });
+    this.nativePlaylist = playlist;
+    return playlist;
+  }
+
+  /**
+   * Unlocks the shared HTMLAudioElement synchronously inside a user click/tap
+   * so async stream resolution (Spotify -> YouTube Music -> Audio) can call play().
+   */
+  public unlock() {
+    if (Platform.OS !== 'web') {
+      void this.ensureNativeAudioReady();
+      return;
+    }
+    if (this.unlocked) return;
+    const el = this.ensureAudio();
+    if (!el) return;
+    this.unlocked = true;
+    if (!this.currentUrl) {
+      el.src = SILENT_WAV_DATA_URI;
+      el.volume = 0;
+      el.play()
+        .then(() => {
+          if (!this.currentUrl) el.pause();
+        })
+        .catch(() => {
+          this.unlocked = false;
+        });
+    }
+  }
+
+  private ensureAudio(): HTMLAudioElement | null {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof Audio === 'undefined') {
+      return null;
+    }
+    if (!this.audio) {
+      const el = new Audio();
+      el.preload = 'auto';
+      el.volume = this.targetVolume;
+
+      el.addEventListener('loadedmetadata', () => {
+        if (this.audio && this.pendingResumeSec > 0 && this.currentUrl !== SILENT_WAV_DATA_URI) {
+          const target = this.pendingResumeSec;
+          this.pendingResumeSec = 0;
+          if (Number.isFinite(this.audio.duration) && target < this.audio.duration) {
+            this.audio.currentTime = target;
+          }
+        }
+      });
+      el.addEventListener('timeupdate', () => {
+        if (this.audio && this.pendingResumeSec <= 0 && Number.isFinite(this.audio.currentTime)) {
+          this.callbacks?.onTimeUpdate(Math.floor(this.audio.currentTime));
+        }
+      });
+      el.addEventListener('durationchange', () => {
+        if (this.audio && Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
+          this.callbacks?.onDuration(Math.round(this.audio.duration));
+        }
+      });
+      el.addEventListener('ended', () => {
+        this.callbacks?.onEnded();
+      });
+      el.addEventListener('error', () => {
+        if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI) {
+          this.callbacks?.onError();
+        }
+      });
+      this.audio = el;
+    }
+    return this.audio;
+  }
+
+  public loadAndPlay(
+    url: string,
+    volume: number,
+    metadata?: AudioMetadata,
+    startSeconds = 0,
+    headers?: Record<string, string>
+  ): boolean {
+    this.targetVolume = Math.max(0, Math.min(1, volume));
+    this.lastMetadata = metadata;
+
+    if (Platform.OS !== 'web') {
+      const nonce = ++this.nativeLoadNonce;
+      void this.ensureNativeAudioReady().then(() => {
+        if (this.nativeLoadNonce !== nonce) return;
+        let playlist = this.nativePlaylist;
+        if (this.currentUrl !== url || !playlist) {
+          this.currentUrl = url;
+          const resolvedHeaders =
+            headers || (url.includes('googlevideo.com') ? { 'User-Agent': IOS_YT_USER_AGENT } : undefined);
+          this.suppressTrackChanged = true;
+          playlist = this.ensureNativePlaylist([
+            { uri: SILENT_WAV_DATA_URI },
+            resolvedHeaders ? { uri: url, headers: resolvedHeaders } : { uri: url },
+            { uri: SILENT_WAV_DATA_URI },
+          ]);
+          if (!playlist) return;
+          playlist.skipTo(1);
+          setTimeout(() => {
+            if (this.nativeLoadNonce === nonce) {
+              this.suppressTrackChanged = false;
+            }
+          }, 200);
+          if (startSeconds > 0) {
+            void playlist.seekTo(startSeconds);
+          }
+        }
+        playlist.volume = this.targetVolume;
+        playlist.setActiveForLockScreen(true, metadata, {
+          showNextTrack: true,
+          showPreviousTrack: true,
+          showSeekBackward: false,
+          showSeekForward: false,
+          isLiveStream: false,
+        });
+        this.pendingNativePlay = true;
+        playlist.play();
+      });
+      return true;
+    }
+
+    const el = this.ensureAudio();
+    if (!el) return false;
+
+    this.pendingResumeSec = startSeconds > 0 ? startSeconds : 0;
+    if (this.currentUrl !== url) {
+      this.currentUrl = url;
+      el.src = url;
+      el.load();
+    } else if (startSeconds > 0) {
+      this.pendingResumeSec = 0;
+      el.currentTime = startSeconds;
+    }
+    el.volume = this.targetVolume;
+    el.play().catch(() => {});
+    return true;
+  }
+
+  public updateMetadata(metadata: AudioMetadata) {
+    this.lastMetadata = metadata;
+    if (Platform.OS !== 'web' && this.nativePlaylist) {
+      this.nativePlaylist.updateLockScreenMetadata(metadata);
+    }
+  }
+
+  public play() {
+    if (Platform.OS !== 'web') {
+      if (!this.nativePlaylist || !this.currentUrl) return;
+      if (this.lastMetadata) {
+        this.nativePlaylist.setActiveForLockScreen(true, this.lastMetadata, {
+          showNextTrack: true,
+          showPreviousTrack: true,
+          showSeekBackward: false,
+          showSeekForward: false,
+          isLiveStream: false,
+        });
+      }
+      this.pendingNativePlay = true;
+      this.nativePlaylist.play();
+      return;
+    }
+    if (!this.audio || !this.currentUrl) return;
+    this.audio.play().catch(() => {});
+  }
+
+  public pause() {
+    if (Platform.OS !== 'web') {
+      this.nativeLoadNonce += 1;
+      this.pendingNativePlay = false;
+      if (this.nativePlaylist) {
+        this.lastNativePlaying = false;
+        this.nativePlaylist.pause();
+      }
+      return;
+    }
+    if (!this.audio) return;
+    this.audio.pause();
+  }
+
+  public seek(seconds: number) {
+    if (!Number.isFinite(seconds) || seconds < 0) return;
+    if (Platform.OS !== 'web') {
+      if (this.nativePlaylist && this.currentUrl) {
+        void this.nativePlaylist.seekTo(seconds);
+      }
+      return;
+    }
+    if (!this.audio || !this.currentUrl) return;
+    this.audio.currentTime = seconds;
+  }
+
+  public setVolume(vol: number) {
+    this.targetVolume = Math.max(0, Math.min(1, vol));
+    if (Platform.OS !== 'web') {
+      if (this.nativePlaylist) {
+        this.nativePlaylist.volume = this.targetVolume;
+      }
+      return;
+    }
+    if (this.audio) {
+      this.audio.volume = this.targetVolume;
+    }
+  }
+
+  public clear() {
+    this.currentUrl = '';
+    this.lastNativePlaying = null;
+    this.pendingNativePlay = false;
+    if (Platform.OS !== 'web') {
+      this.nativeLoadNonce += 1;
+      if (this.nativePlaylist) {
+        this.nativePlaylist.pause();
+        this.nativePlaylist.clearLockScreenControls();
+      }
+      return;
+    }
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+    }
+  }
+}
+
+export const streamPlayer = new StreamAudioPlayer();

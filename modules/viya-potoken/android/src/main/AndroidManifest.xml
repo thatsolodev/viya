@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:networkSecurityConfig="@xml/viya_network_security_config">
+    <service
+      android:name="expo.modules.viyapotoken.PoTokenService"
+      android:exported="false"
+      android:process=":potoken" />
+  </application>
+</manifest>

@@ -1,0 +1,22 @@
+1<?xml version="1.0" encoding="utf-8"?>
+2<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+3    package="expo.modules.viyapotoken" >
+4
+5    <uses-sdk android:minSdkVersion="24" />
+5-->INJECTED
+5-->INJECTED
+6
+7    <application android:networkSecurityConfig="@xml/viya_network_security_config" >
+7-->C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\main\AndroidManifest.xml:2:3-7:17
+7-->C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\main\AndroidManifest.xml:2:16-81
+8        <service
+8-->C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\main\AndroidManifest.xml:3:5-6:36
+9            android:name="expo.modules.viyapotoken.PoTokenService"
+9-->C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\main\AndroidManifest.xml:4:7-61
+10            android:exported="false"
+10-->C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\main\AndroidManifest.xml:5:7-31
+11            android:process=":potoken" />
+11-->C:\Users\Vishal Tyagi\Downloads\viyaapp\modules\viya-potoken\android\src\main\AndroidManifest.xml:6:7-33
+12    </application>
+13
+14</manifest>

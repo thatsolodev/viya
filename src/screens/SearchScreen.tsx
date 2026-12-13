@@ -1,0 +1,511 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { SEARCH_GENRES } from '../data/catalog';
+import { usePlayer } from '../context/PlayerContext';
+import { SpotifySearchResults, searchSpotify } from '../services/spotifyService';
+import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { Artwork } from '../components/Artwork';
+import { MediaCard } from '../components/MediaCard';
+import { TrackRow } from '../components/TrackRow';
+
+interface SearchScreenProps {
+  isDesktop: boolean;
+}
+
+const SUGGESTED_QUERIES = ['Blinding Lights', 'Tame Impala', 'Daft Punk', 'Lofi Beats', 'Coldplay'];
+
+export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
+  const [query, setQuery] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [gridWidth, setGridWidth] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [remoteResults, setRemoteResults] = useState<SpotifySearchResults | null>(null);
+
+  const {
+    catalogTracks,
+    catalogAlbums,
+    catalogArtists,
+    catalogPlaylists,
+    registerDiscoveryResults,
+    navigate,
+    playTrack,
+    playCollection,
+    currentTrack,
+    isPlaying,
+  } = usePlayer();
+
+  const cardWidth = isDesktop ? LAYOUT.cardWidthDesktop : LAYOUT.cardWidthMobile;
+  const trimmed = query.trim();
+
+  const gridGap = isDesktop ? SPACING.md : SPACING.sm;
+  const numColumns = gridWidth >= 860 ? 4 : gridWidth >= 560 ? 3 : 2;
+  const tileWidth =
+    gridWidth > 0
+      ? Math.floor((gridWidth - gridGap * (numColumns - 1)) / numColumns)
+      : undefined;
+
+  const catalogRef = useRef({ catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists });
+  catalogRef.current = { catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists };
+
+  useEffect(() => {
+    if (!trimmed) {
+      setRemoteResults(null);
+      setSearching(false);
+      return;
+    }
+
+    let active = true;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      searchSpotify(trimmed, 16)
+        .then((res) => {
+          if (!active) return;
+          setRemoteResults(res);
+          registerDiscoveryResults(res);
+        })
+        .catch(() => {
+          if (!active) return;
+          const q = trimmed.toLowerCase();
+          const {
+            catalogTracks: tracks,
+            catalogArtists: artists,
+            catalogAlbums: albums,
+            catalogPlaylists: playlists,
+          } = catalogRef.current;
+          setRemoteResults({
+            tracks: tracks.filter(
+              (t) =>
+                t.title.toLowerCase().includes(q) ||
+                t.artistName.toLowerCase().includes(q) ||
+                t.albumTitle.toLowerCase().includes(q)
+            ),
+            artists: artists.filter((a) => a.name.toLowerCase().includes(q)),
+            albums: albums.filter(
+              (a) =>
+                a.title.toLowerCase().includes(q) || a.artistName.toLowerCase().includes(q)
+            ),
+            playlists: playlists.filter((p) => p.title.toLowerCase().includes(q)),
+          });
+        })
+        .finally(() => {
+          if (active) setSearching(false);
+        });
+    }, 280);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [trimmed, registerDiscoveryResults]);
+
+  const results = remoteResults;
+  const hasResults = Boolean(
+    results &&
+      (results.tracks.length > 0 ||
+        results.artists.length > 0 ||
+        results.albums.length > 0 ||
+        results.playlists.length > 0)
+  );
+
+  return (
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, !isDesktop && styles.contentMobile]}
+      showsVerticalScrollIndicator={false}
+    >
+      <Text style={styles.pageTitle}>Search</Text>
+
+      {/* Search Bar */}
+      <View style={[styles.searchBar, focused && styles.searchBarFocused]}>
+        <Ionicons name="search" size={ICON_SIZES.md} color={COLORS.textSecondary} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          placeholder="What do you want to listen to?"
+          placeholderTextColor={COLORS.textSecondary}
+          style={[
+            styles.input,
+            Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null,
+          ]}
+        />
+        {searching && <ActivityIndicator size="small" color={COLORS.accent} />}
+        {query.length > 0 && (
+          <Pressable onPress={() => setQuery('')} accessibilityLabel="Clear search">
+            <Ionicons name="close-circle" size={ICON_SIZES.md} color={COLORS.textSecondary} />
+          </Pressable>
+        )}
+      </View>
+
+      {/* Browse All when search is empty */}
+      {!trimmed && (
+        <>
+          <View style={styles.suggestionRow}>
+            {SUGGESTED_QUERIES.map((tag) => (
+              <Pressable
+                key={tag}
+                onPress={() => setQuery(tag)}
+                style={styles.suggestionChip}
+              >
+                <Text style={styles.suggestionText}>{tag}</Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <Text style={styles.sectionTitle}>Browse all</Text>
+          <View
+            onLayout={(e) => setGridWidth(e.nativeEvent.layout.width)}
+            style={[styles.genreGrid, { gap: gridGap }]}
+          >
+            {SEARCH_GENRES.map((genre) => (
+              <Pressable
+                key={genre.id}
+                onPress={() => setQuery(genre.title)}
+                style={({ pressed }) => [
+                  styles.genreTile,
+                  {
+                    backgroundColor: genre.color,
+                    width: tileWidth ?? (isDesktop ? '23.5%' : '48%'),
+                    opacity: pressed ? 0.88 : 1,
+                  },
+                  Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
+                ]}
+              >
+                <Text numberOfLines={2} style={styles.genreTitle}>
+                  {genre.title}
+                </Text>
+                <Image source={{ uri: genre.imageUrl }} style={styles.genreArt} />
+              </Pressable>
+            ))}
+          </View>
+        </>
+      )}
+
+      {/* Empty Search State */}
+      {Boolean(trimmed) && !searching && !hasResults && (
+        <View style={styles.emptyState}>
+          <Ionicons name="search-outline" size={40} color={COLORS.textMuted} />
+          <Text style={styles.emptyTitle}>No results found for "{query}"</Text>
+          <Text style={styles.emptySubtitle}>
+            Check your spelling or try searching for another song, artist, album, or playlist.
+          </Text>
+        </View>
+      )}
+
+      {/* Multi-Type Spotify Search Results: Top Result, Songs, Artists, Albums, Playlists */}
+      {Boolean(trimmed) && Boolean(hasResults) && results && (
+        <View style={styles.resultsWrap}>
+          <View style={[styles.topSplit, !isDesktop && styles.topSplitMobile]}>
+            {results.artists[0] ? (
+              <View style={styles.topResultCol}>
+                <Text style={styles.sectionTitle}>Top result</Text>
+                <Pressable
+                  onPress={() => navigate({ name: 'artist', id: results.artists[0].id })}
+                  style={styles.topResultCard}
+                >
+                  <Artwork
+                    uri={results.artists[0].imageUrl}
+                    size={88}
+                    rounded="full"
+                    fallbackColor={results.artists[0].accentColor}
+                  />
+                  <Text numberOfLines={1} style={styles.topResultTitle}>
+                    {results.artists[0].name}
+                  </Text>
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>Artist</Text>
+                  </View>
+                </Pressable>
+              </View>
+            ) : results.tracks[0] ? (
+              <View style={styles.topResultCol}>
+                <Text style={styles.sectionTitle}>Top result</Text>
+                <Pressable
+                  onPress={() => playTrack(results.tracks[0], results.tracks)}
+                  style={styles.topResultCard}
+                >
+                  <Artwork
+                    uri={results.tracks[0].artworkUrl}
+                    size={88}
+                    rounded="sm"
+                    fallbackColor={results.tracks[0].accentColor}
+                  />
+                  <Text numberOfLines={1} style={styles.topResultTitle}>
+                    {results.tracks[0].title}
+                  </Text>
+                  <Text numberOfLines={1} style={styles.topResultSub}>
+                    Song • {results.tracks[0].artistName}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {results.tracks.length > 0 && (
+              <View style={styles.songsCol}>
+                <Text style={styles.sectionTitle}>Songs</Text>
+                <View style={styles.songsList}>
+                  {results.tracks.slice(0, 5).map((track, idx) => (
+                    <TrackRow
+                      key={track.id}
+                      track={track}
+                      index={idx}
+                      showIndex={false}
+                      showAlbum={false}
+                      compact
+                      onPlay={() => playTrack(track, results.tracks)}
+                    />
+                  ))}
+                </View>
+              </View>
+            )}
+          </View>
+
+          {results.albums.length > 0 && (
+            <>
+              <Text style={styles.sectionTitle}>Albums</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.horizontalRow}
+              >
+                {results.albums.map((album) => (
+                  <MediaCard
+                    key={album.id}
+                    title={album.title}
+                    subtitle={`${album.releaseYear} • ${album.artistName}`}
+                    imageUrl={album.artworkUrl}
+                    accentColor={album.accentColor}
+                    width={cardWidth}
+                    isPlaying={isPlaying && currentTrack.albumId === album.id}
+                    onPress={() => navigate({ name: 'album', id: album.id })}
+                    onPlayPress={() =>
+                      album.trackIds.length > 0
+                        ? playCollection(album.trackIds, 0)
+                        : navigate({ name: 'album', id: album.id })
+                    }
+                  />
+                ))}
+              </ScrollView>
+            </>
+          )}
+
+          {results.artists.length > 0 && (
+            <>
+              <Text style={styles.sectionTitle}>Artists</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.horizontalRow}
+              >
+                {results.artists.map((artist) => (
+                  <MediaCard
+                    key={artist.id}
+                    title={artist.name}
+                    subtitle="Artist"
+                    imageUrl={artist.imageUrl}
+                    accentColor={artist.accentColor}
+                    isArtist
+                    width={cardWidth}
+                    isPlaying={isPlaying && currentTrack.artistId === artist.id}
+                    onPress={() => navigate({ name: 'artist', id: artist.id })}
+                  />
+                ))}
+              </ScrollView>
+            </>
+          )}
+
+          {results.playlists.length > 0 && (
+            <>
+              <Text style={styles.sectionTitle}>Playlists</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.horizontalRow}
+              >
+                {results.playlists.map((pl) => (
+                  <MediaCard
+                    key={pl.id}
+                    title={pl.title}
+                    subtitle={pl.description}
+                    imageUrl={pl.artworkUrl}
+                    accentColor={pl.accentColor}
+                    width={cardWidth}
+                    isPlaying={isPlaying && pl.trackIds.includes(currentTrack.id)}
+                    onPress={() => navigate({ name: 'playlist', id: pl.id })}
+                    onPlayPress={() =>
+                      pl.trackIds.length > 0
+                        ? playCollection(pl.trackIds, 0)
+                        : navigate({ name: 'playlist', id: pl.id })
+                    }
+                  />
+                ))}
+              </ScrollView>
+            </>
+          )}
+        </View>
+      )}
+    </ScrollView>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  content: {
+    paddingHorizontal: SPACING.xl,
+    paddingBottom: SPACING.xxxl,
+  },
+  contentMobile: {
+    paddingHorizontal: SPACING.md,
+  },
+  pageTitle: {
+    ...TYPOGRAPHY.h1,
+    color: COLORS.textPrimary,
+    marginBottom: SPACING.md,
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.bgInput,
+    borderRadius: RADII.pill,
+    paddingHorizontal: SPACING.md,
+    height: 46,
+    gap: SPACING.sm,
+    maxWidth: 480,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    marginBottom: SPACING.md,
+  },
+  searchBarFocused: {
+    borderColor: COLORS.borderFocus,
+    backgroundColor: '#2A2A2A',
+  },
+  input: {
+    flex: 1,
+    color: COLORS.textPrimary,
+    ...TYPOGRAPHY.body,
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.xs,
+    marginBottom: SPACING.xl,
+  },
+  suggestionChip: {
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: RADII.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+  },
+  suggestionText: {
+    ...TYPOGRAPHY.bodySmall,
+    color: COLORS.textSecondary,
+  },
+  sectionTitle: {
+    ...TYPOGRAPHY.h2,
+    color: COLORS.textPrimary,
+    marginBottom: SPACING.md,
+  },
+  genreGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  genreTile: {
+    height: 112,
+    borderRadius: RADII.md,
+    padding: SPACING.md,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  genreTitle: {
+    ...TYPOGRAPHY.h3,
+    color: COLORS.textPrimary,
+    fontSize: 18,
+    paddingRight: 48,
+    zIndex: 1,
+  },
+  genreArt: {
+    width: 68,
+    height: 68,
+    borderRadius: RADII.xs,
+    position: 'absolute',
+    right: -10,
+    bottom: -8,
+    transform: [{ rotate: '22deg' }],
+  },
+  emptyState: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 64,
+    gap: SPACING.xs,
+  },
+  emptyTitle: {
+    ...TYPOGRAPHY.h3,
+    color: COLORS.textPrimary,
+    marginTop: SPACING.xs,
+  },
+  emptySubtitle: {
+    ...TYPOGRAPHY.bodySmall,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+    maxWidth: 320,
+  },
+  resultsWrap: {
+    gap: SPACING.md,
+  },
+  topSplit: {
+    flexDirection: 'row',
+    gap: SPACING.lg,
+    marginBottom: SPACING.md,
+  },
+  topSplitMobile: {
+    flexDirection: 'column',
+  },
+  topResultCol: {
+    flex: 1,
+    minWidth: 240,
+  },
+  topResultCard: {
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: RADII.md,
+    padding: SPACING.lg,
+    gap: SPACING.sm,
+  },
+  topResultTitle: {
+    ...TYPOGRAPHY.h1,
+    fontSize: 24,
+    color: COLORS.textPrimary,
+    marginTop: 4,
+  },
+  topResultSub: {
+    ...TYPOGRAPHY.bodySmall,
+    color: COLORS.textSecondary,
+  },
+  badge: {
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: RADII.pill,
+  },
+  badgeText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textPrimary,
+    fontWeight: '700',
+  },
+  songsCol: {
+    flex: 1.6,
+  },
+  songsList: {
+    gap: 2,
+  },
+  horizontalRow: {
+    gap: SPACING.md,
+    paddingBottom: SPACING.lg,
+  },
+});
