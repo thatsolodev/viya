@@ -73,7 +73,14 @@ class StreamAudioPlayer {
 
   private ensureNativePlaylist(sources: Array<{ uri: string; headers?: Record<string, string> }>): AudioPlaylist | null {
     if (Platform.OS === 'web') return null;
-    this.nativePlaylist = null;
+    if (this.nativePlaylist) {
+      this.nativePlaylist.clear();
+      for (const s of sources) {
+        this.nativePlaylist.add(s);
+      }
+      this.nativePlaylist.volume = this.targetVolume;
+      return this.nativePlaylist;
+    }
 
     const playlist = createAudioPlaylist({
       sources,
@@ -115,6 +122,9 @@ class StreamAudioPlayer {
         return;
       }
       if (status.currentIndex !== 1) return;
+      if (this.suppressTrackChanged) {
+        this.suppressTrackChanged = false;
+      }
       const rawErr = (status as { error?: string | { message?: string } }).error;
       const statusErr = typeof rawErr === 'string' ? rawErr : rawErr?.message;
       if (statusErr) {
@@ -249,9 +259,7 @@ class StreamAudioPlayer {
       void this.ensureNativeAudioReady().then(() => {
         if (this.nativeLoadNonce !== nonce) return;
         let playlist = this.nativePlaylist;
-        let previousPlaylistToDestroy: AudioPlaylist | null = null;
         if (this.currentUrl !== url || !playlist) {
-          previousPlaylistToDestroy = this.nativePlaylist;
           this.currentUrl = url;
           this.lastNativePlaying = null;
           this.handledTrackEnd = false;
@@ -270,7 +278,7 @@ class StreamAudioPlayer {
             if (this.nativeLoadNonce === nonce) {
               this.suppressTrackChanged = false;
             }
-          }, 200);
+          }, 400);
           if (startSeconds > 0) {
             void playlist.seekTo(startSeconds);
           }
@@ -283,15 +291,6 @@ class StreamAudioPlayer {
           showSeekForward: false,
           isLiveStream: false,
         });
-        if (previousPlaylistToDestroy) {
-          try {
-            previousPlaylistToDestroy.pause();
-            previousPlaylistToDestroy.clear();
-            previousPlaylistToDestroy.destroy();
-          } catch {
-            // Ignore cleanup errors on replaced playlist
-          }
-        }
         this.pendingNativePlay = true;
         playlist.play();
       });
