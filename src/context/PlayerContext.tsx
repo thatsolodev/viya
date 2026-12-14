@@ -798,6 +798,15 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   const loadedTrackKeyRef = useRef<string | null>(null);
   const activeEngineRef = useRef<'stream' | 'yt' | null>(null);
   const nativePlayingSyncRef = useRef<boolean | null>(null);
+  const preloadedNextRef = useRef<{
+    trackId: string;
+    audioQuality: AppSettings['audioQuality'];
+    audioFormat: AppSettings['audioFormat'];
+    url: string;
+    headers?: Record<string, string>;
+    fallbacks: ResolvedAudioCandidate[];
+    match: TrackMatchRecord | null;
+  } | null>(null);
   const positionSecRef = useRef(0);
   positionSecRef.current = positionSec;
   const effectiveVolumeRef = useRef(effectiveVolume);
@@ -984,7 +993,93 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     setIsResolvingStream(true);
     setStreamActive(false);
     ytIframePlayer.stop();
-    streamPlayer.clear();
+    streamPlayer.stopForTransition();
+
+    const currentAudioFormat = settings.audioFormat || 'auto';
+    const prewarmNextTrack = (upcoming: Track | undefined) => {
+      if (!upcoming || upcoming.id === FALLBACK_TRACK.id) return;
+      if (preloadedNextRef.current?.trackId === upcoming.id &&
+          preloadedNextRef.current.audioQuality === settings.audioQuality &&
+          preloadedNextRef.current.audioFormat === currentAudioFormat) {
+        return;
+      }
+      void (async () => {
+        try {
+          if (Platform.OS !== 'web' && currentAudioFormat !== 'opus') {
+            const saavnUrl = await fetchSaavnStreamForTrack(upcoming, settings.audioQuality);
+            if (saavnUrl) {
+              preloadedNextRef.current = {
+                trackId: upcoming.id,
+                audioQuality: settings.audioQuality,
+                audioFormat: currentAudioFormat,
+                url: saavnUrl,
+                fallbacks: [],
+                match: null,
+              };
+              return;
+            }
+          }
+          const upcomingMatch = await resolveTrackToYouTube(upcoming);
+          if (!upcomingMatch) return;
+          const upcomingCandidates = await fetchYouTubeAudioCandidates(
+            upcomingMatch.youtubeId,
+            settings.audioQuality,
+            currentAudioFormat
+          );
+          if (upcomingCandidates[0]) {
+            preloadedNextRef.current = {
+              trackId: upcoming.id,
+              audioQuality: settings.audioQuality,
+              audioFormat: currentAudioFormat,
+              url: upcomingCandidates[0].url,
+              headers: upcomingCandidates[0].headers,
+              fallbacks: upcomingCandidates.slice(1),
+              match: upcomingMatch,
+            };
+          }
+        } catch {
+          // Best-effort pre-resolution
+        }
+      })();
+    };
+
+    // Fast synchronous path if next track was already pre-resolved (critical for screen-off autoplay)
+    const preloaded = preloadedNextRef.current;
+    if (
+      preloaded &&
+      preloaded.trackId === currentTrack.id &&
+      preloaded.audioQuality === settings.audioQuality &&
+      preloaded.audioFormat === currentAudioFormat
+    ) {
+      preloadedNextRef.current = null;
+      const resumeAt = positionSecRef.current;
+      fallbackStreamsRef.current = preloaded.fallbacks;
+      if (preloaded.match) {
+        setActiveMatch(preloaded.match);
+        activeYoutubeIdRef.current = preloaded.match.youtubeId;
+      }
+      if (
+        streamPlayer.loadAndPlay(
+          preloaded.url,
+          effectiveVolume,
+          {
+            title: currentTrack.title,
+            artist: currentTrack.artistName,
+            albumTitle: currentTrack.albumTitle,
+            artworkUrl: currentTrack.artworkUrl || undefined,
+          },
+          resumeAt,
+          preloaded.headers
+        )
+      ) {
+        loadedTrackKeyRef.current = key;
+        activeEngineRef.current = 'stream';
+        setStreamActive(true);
+        setIsResolvingStream(false);
+        prewarmNextTrack(queue[currentIndex + 1]);
+        return;
+      }
+    }
 
     (async () => {
       try {
@@ -1012,6 +1107,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
             activeEngineRef.current = 'stream';
             setStreamActive(true);
             setIsResolvingStream(false);
+            prewarmNextTrack(queue[currentIndex + 1]);
             return;
           }
         }
@@ -1055,20 +1151,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
             activeEngineRef.current = 'stream';
             setStreamActive(true);
             setIsResolvingStream(false);
-            queue.slice(currentIndex + 1, currentIndex + 3).forEach((upcoming, offset) => {
-              resolveTrackToYouTube(upcoming)
-                .then((upcomingMatch) => {
-                  if (settings.gaplessPlayback && offset === 0 && upcomingMatch) {
-                    return fetchYouTubeAudioCandidates(
-                      upcomingMatch.youtubeId,
-                      settings.audioQuality,
-                      settings.audioFormat || 'auto'
-                    );
-                  }
-                  return null;
-                })
-                .catch(() => {});
-            });
+            prewarmNextTrack(queue[currentIndex + 1]);
             return;
           }
 

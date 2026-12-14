@@ -73,17 +73,7 @@ class StreamAudioPlayer {
 
   private ensureNativePlaylist(sources: Array<{ uri: string; headers?: Record<string, string> }>): AudioPlaylist | null {
     if (Platform.OS === 'web') return null;
-    if (this.nativePlaylist) {
-      try {
-        this.nativePlaylist.pause();
-        this.nativePlaylist.clear();
-        this.nativePlaylist.clearLockScreenControls();
-        this.nativePlaylist.destroy();
-      } catch {
-        // Ignore cleanup errors
-      }
-      this.nativePlaylist = null;
-    }
+    this.nativePlaylist = null;
 
     const playlist = createAudioPlaylist({
       sources,
@@ -259,7 +249,9 @@ class StreamAudioPlayer {
       void this.ensureNativeAudioReady().then(() => {
         if (this.nativeLoadNonce !== nonce) return;
         let playlist = this.nativePlaylist;
+        let previousPlaylistToDestroy: AudioPlaylist | null = null;
         if (this.currentUrl !== url || !playlist) {
+          previousPlaylistToDestroy = this.nativePlaylist;
           this.currentUrl = url;
           this.handledTrackEnd = false;
           this.notifiedDurationForCurrent = false;
@@ -290,6 +282,15 @@ class StreamAudioPlayer {
           showSeekForward: false,
           isLiveStream: false,
         });
+        if (previousPlaylistToDestroy) {
+          try {
+            previousPlaylistToDestroy.pause();
+            previousPlaylistToDestroy.clear();
+            previousPlaylistToDestroy.destroy();
+          } catch {
+            // Ignore cleanup errors on replaced playlist
+          }
+        }
         this.pendingNativePlay = true;
         playlist.play();
       });
@@ -376,6 +377,30 @@ class StreamAudioPlayer {
     }
     if (this.audio) {
       this.audio.volume = this.targetVolume;
+    }
+  }
+
+  /**
+   * Pauses current playback during track transitions without tearing down
+   * Android's foreground media service / lockscreen notification.
+   */
+  public stopForTransition() {
+    this.currentUrl = '';
+    this.lastNativePlaying = null;
+    this.pendingNativePlay = false;
+    if (Platform.OS !== 'web') {
+      this.nativeLoadNonce += 1;
+      if (this.nativePlaylist) {
+        try {
+          this.nativePlaylist.pause();
+        } catch {
+          // Ignore pause errors
+        }
+      }
+      return;
+    }
+    if (this.audio) {
+      this.audio.pause();
     }
   }
 
