@@ -12,6 +12,7 @@ import {
   resolveTrackToYouTube,
 } from '../services/youtubeMusicService';
 import { fetchSaavnStreamForTrack } from '../services/saavnService';
+import { pollJamMessages, publishJamMessage } from '../services/jamService';
 import {
   SpotifySearchResults,
   discoverSpotifyCatalog,
@@ -796,10 +797,18 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   currentTrackRef.current = currentTrack;
   const loadedTrackKeyRef = useRef<string | null>(null);
   const activeEngineRef = useRef<'stream' | 'yt' | null>(null);
+  const nativePlayingSyncRef = useRef<boolean | null>(null);
   const positionSecRef = useRef(0);
   positionSecRef.current = positionSec;
   const effectiveVolumeRef = useRef(effectiveVolume);
   effectiveVolumeRef.current = effectiveVolume;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const jamClientIdRef = useRef(`viya-${Math.random().toString(36).slice(2, 10)}`);
+  const jamPeersRef = useRef<Set<string>>(new Set());
+  const jamLastTimeRef = useRef<number | 'all'>('all');
+  const jamLocalPausedRef = useRef(false);
+  const jamLastRemotePlayingRef = useRef<boolean | null>(null);
 
   // Configure native background audio mode and request Android notification permission on launch
   useEffect(() => {
@@ -825,6 +834,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         prevTrackRef.current();
       },
       onPlayingChange: (playing) => {
+        nativePlayingSyncRef.current = playing;
         setIsPlaying(playing);
       },
       onError: (errMsg) => {
@@ -945,18 +955,25 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   useEffect(() => {
     if (currentTrack.id === FALLBACK_TRACK.id) return;
 
+    const syncedFromNative = nativePlayingSyncRef.current === isPlaying;
+    nativePlayingSyncRef.current = null;
+
     if (!isPlaying) {
-      streamPlayer.pause();
-      ytIframePlayer.pause();
+      if (!syncedFromNative) {
+        streamPlayer.pause();
+        ytIframePlayer.pause();
+      }
       return;
     }
 
     const key = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}:${settings.audioFormat || 'auto'}`;
     if (loadedTrackKeyRef.current === key && activeEngineRef.current) {
-      if (activeEngineRef.current === 'stream') {
-        streamPlayer.play();
-      } else {
-        ytIframePlayer.play();
+      if (!syncedFromNative) {
+        if (activeEngineRef.current === 'stream') {
+          streamPlayer.play();
+        } else {
+          ytIframePlayer.play();
+        }
       }
       return;
     }
@@ -973,8 +990,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       try {
         const resumeAt = positionSecRef.current;
 
-        // On native Android/iOS, try direct Saavn AAC stream first when a high/medium official match exists
-        if (Platform.OS !== 'web') {
+        // On native Android/iOS, try direct Saavn AAC stream first unless user explicitly requested Opus
+        if (Platform.OS !== 'web' && (settings.audioFormat || 'auto') !== 'opus') {
           const saavnUrl = await fetchSaavnStreamForTrack(currentTrack, settings.audioQuality);
           if (cancelled) return;
           if (
@@ -1193,19 +1210,6 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       return;
     }
 
-    if (shuffle && queue.length > 1) {
-      setCurrentIndex((prevIdx) => {
-        let nextIdx = Math.floor(Math.random() * queue.length);
-        if (nextIdx === prevIdx) {
-          nextIdx = (prevIdx + 1) % queue.length;
-        }
-        return nextIdx;
-      });
-      setPositionSec(0);
-      setIsPlaying(true);
-      return;
-    }
-
     if (currentIndex + 1 < queue.length) {
       setCurrentIndex((prevIdx) => prevIdx + 1);
       setPositionSec(0);
@@ -1214,6 +1218,16 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     }
 
     if (repeatMode === 'all') {
+      if (shuffle && queue.length > 1) {
+        setQueue((prev) => {
+          const rest = [...prev];
+          for (let i = rest.length - 1; i > 0; i -= 1) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [rest[i], rest[j]] = [rest[j], rest[i]];
+          }
+          return rest;
+        });
+      }
       setCurrentIndex(0);
       setPositionSec(0);
       setIsPlaying(true);
@@ -1430,30 +1444,65 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
 
   const startAudioJam = useCallback(() => {
     const code = String(Math.floor(100000 + Math.random() * 900000));
+    jamPeersRef.current.clear();
+    jamLastTimeRef.current = Math.floor(Date.now() / 1000);
     setJamSession({ code, role: 'host', peersCount: 1 });
     notify(`Jam started (${code})`);
+    if (currentTrackRef.current.id !== FALLBACK_TRACK.id) {
+      void publishJamMessage(code, {
+        type: 'state',
+        senderId: jamClientIdRef.current,
+        track: currentTrackRef.current,
+        isPlaying: isPlayingRef.current,
+        positionSec: positionSecRef.current,
+        updatedAtMs: Date.now(),
+      });
+    }
   }, [notify]);
 
   const joinAudioJam = useCallback(
     (rawCode: string) => {
       const normalized = rawCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
       if (normalized.length < 4) return false;
+      jamPeersRef.current.clear();
+      jamLastTimeRef.current = 'all';
+      jamLocalPausedRef.current = false;
+      jamLastRemotePlayingRef.current = null;
       setJamSession({ code: normalized, role: 'listener', peersCount: 2 });
       notify(`Joined Jam ${normalized}`);
+      void publishJamMessage(normalized, {
+        type: 'hello',
+        senderId: jamClientIdRef.current,
+      });
       return true;
     },
     [notify]
   );
 
   const leaveAudioJam = useCallback(() => {
-    setJamSession(null);
+    setJamSession((prev) => {
+      if (prev) {
+        void publishJamMessage(prev.code, {
+          type: 'leave',
+          senderId: jamClientIdRef.current,
+        });
+      }
+      return null;
+    });
+    jamPeersRef.current.clear();
     notify('Left Jam');
   }, [notify]);
 
   const togglePlayPause = useCallback(() => {
     streamPlayer.unlock();
-    setIsPlaying((prev) => !prev);
-  }, []);
+    setIsPlaying((prev) => {
+      const next = !prev;
+      if (jamSession?.role === 'listener') {
+        jamLocalPausedRef.current = !next;
+      }
+      return next;
+    });
+  }, [jamSession?.role]);
 
   const seekTo = useCallback(
     (seconds: number) => {
@@ -1462,9 +1511,153 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       setPositionSec(clamped);
       streamPlayer.seek(clamped);
       ytIframePlayer.seek(clamped);
+      if (jamSession?.role === 'host' && currentTrackRef.current.id !== FALLBACK_TRACK.id) {
+        void publishJamMessage(jamSession.code, {
+          type: 'state',
+          senderId: jamClientIdRef.current,
+          track: currentTrackRef.current,
+          isPlaying: isPlayingRef.current,
+          positionSec: clamped,
+          updatedAtMs: Date.now(),
+        });
+      }
     },
-    [activeDurationSec]
+    [activeDurationSec, jamSession]
   );
+
+  // Real-time Jam sync: host broadcasts track/play/seek state; listener polls & syncs playback
+  useEffect(() => {
+    if (!jamSession) return;
+    let active = true;
+
+    if (jamSession.role === 'host') {
+      if (currentTrack.id !== FALLBACK_TRACK.id) {
+        void publishJamMessage(jamSession.code, {
+          type: 'state',
+          senderId: jamClientIdRef.current,
+          track: currentTrack,
+          isPlaying,
+          positionSec: positionSecRef.current,
+          updatedAtMs: Date.now(),
+        });
+      }
+
+      const pollTimer = setInterval(async () => {
+        if (!active) return;
+        const { messages, nextSince } = await pollJamMessages(jamSession.code, jamLastTimeRef.current);
+        if (!active) return;
+        jamLastTimeRef.current = nextSince;
+        let shouldBroadcast = false;
+        let peersChanged = false;
+        for (const msg of messages) {
+          if (msg.senderId === jamClientIdRef.current) continue;
+          if (msg.type === 'hello') {
+            if (!jamPeersRef.current.has(msg.senderId)) {
+              jamPeersRef.current.add(msg.senderId);
+              peersChanged = true;
+            }
+            shouldBroadcast = true;
+          } else if (msg.type === 'leave') {
+            if (jamPeersRef.current.delete(msg.senderId)) {
+              peersChanged = true;
+            }
+          }
+        }
+        if (peersChanged) {
+          const count = 1 + jamPeersRef.current.size;
+          setJamSession((prev) => (prev ? { ...prev, peersCount: count } : prev));
+        }
+        if (shouldBroadcast && currentTrackRef.current.id !== FALLBACK_TRACK.id) {
+          void publishJamMessage(jamSession.code, {
+            type: 'state',
+            senderId: jamClientIdRef.current,
+            track: currentTrackRef.current,
+            isPlaying: isPlayingRef.current,
+            positionSec: positionSecRef.current,
+            updatedAtMs: Date.now(),
+          });
+        }
+      }, 900);
+
+      const heartbeatTimer = setInterval(() => {
+        if (!active || !isPlayingRef.current || currentTrackRef.current.id === FALLBACK_TRACK.id) return;
+        void publishJamMessage(jamSession.code, {
+          type: 'state',
+          senderId: jamClientIdRef.current,
+          track: currentTrackRef.current,
+          isPlaying: true,
+          positionSec: positionSecRef.current,
+          updatedAtMs: Date.now(),
+        });
+      }, 4000);
+
+      return () => {
+        active = false;
+        clearInterval(pollTimer);
+        clearInterval(heartbeatTimer);
+      };
+    }
+
+    // Listener role: poll host state at 650ms and sync track, play/pause, and position
+    const listenerTimer = setInterval(async () => {
+      if (!active) return;
+      const { messages, nextSince } = await pollJamMessages(jamSession.code, jamLastTimeRef.current);
+      if (!active) return;
+      jamLastTimeRef.current = nextSince;
+
+      let latestState: Extract<import('../services/jamService').JamMessage, { type: 'state' }> | null = null;
+      for (const msg of messages) {
+        if (msg.senderId !== jamClientIdRef.current && msg.type === 'state') {
+          latestState = msg;
+        }
+      }
+      if (!latestState || !latestState.track) return;
+
+      const driftSec = latestState.isPlaying
+        ? Math.max(0, (Date.now() - latestState.updatedAtMs) / 1000) + 0.35
+        : 0;
+      const targetPos = Math.max(0, Math.floor(latestState.positionSec + driftSec));
+
+      if (latestState.track.id !== currentTrackRef.current.id) {
+        userPlaybackInteractedRef.current = true;
+        jamLocalPausedRef.current = false;
+        jamLastRemotePlayingRef.current = latestState.isPlaying;
+        positionSecRef.current = targetPos;
+        setPositionSec(targetPos);
+        setQueue([latestState.track]);
+        setCurrentIndex(0);
+        setIsPlaying(latestState.isPlaying);
+      } else {
+        const remotePlayingChanged =
+          jamLastRemotePlayingRef.current !== null &&
+          latestState.isPlaying !== jamLastRemotePlayingRef.current;
+        jamLastRemotePlayingRef.current = latestState.isPlaying;
+
+        if (remotePlayingChanged) {
+          jamLocalPausedRef.current = false;
+          setIsPlaying(latestState.isPlaying);
+        } else if (!jamLocalPausedRef.current && latestState.isPlaying !== isPlayingRef.current) {
+          setIsPlaying(latestState.isPlaying);
+        }
+
+        if (
+          !jamLocalPausedRef.current &&
+          latestState.isPlaying &&
+          Math.abs(positionSecRef.current - targetPos) > 1.2
+        ) {
+          positionSecRef.current = targetPos;
+          setPositionSec(targetPos);
+          streamPlayer.seek(targetPos);
+          ytIframePlayer.seek(targetPos);
+        }
+      }
+    }, 650);
+
+    return () => {
+      active = false;
+      clearInterval(listenerTimer);
+    };
+  }, [jamSession?.code, jamSession?.role, currentTrack.id, isPlaying]);
 
   const setVolume = useCallback((vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
@@ -1479,8 +1672,23 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   }, []);
 
   const toggleShuffle = useCallback(() => {
-    setShuffle((prev) => !prev);
-  }, []);
+    setShuffle((prev) => {
+      const next = !prev;
+      if (next) {
+        setQueue((prevQueue) => {
+          if (prevQueue.length <= currentIndex + 2) return prevQueue;
+          const head = prevQueue.slice(0, currentIndex + 1);
+          const tail = prevQueue.slice(currentIndex + 1);
+          for (let i = tail.length - 1; i > 0; i -= 1) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [tail[i], tail[j]] = [tail[j], tail[i]];
+          }
+          return [...head, ...tail];
+        });
+      }
+      return next;
+    });
+  }, [currentIndex]);
 
   const cycleRepeatMode = useCallback(() => {
     setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));

@@ -28,12 +28,15 @@ function pickSaavnQualityUrl(
         ? ['96kbps', '48kbps', '160kbps', '320kbps']
         : quality === 'medium'
           ? ['160kbps', '96kbps', '320kbps']
-          : ['320kbps', '160kbps', '96kbps'];
+          : quality === 'lossless'
+            ? ['320kbps']
+            : ['320kbps', '160kbps', '96kbps'];
 
   for (const q of preferredOrder) {
     const found = downloadUrl.find((d) => d?.quality === q && d?.url);
     if (found?.url) return found.url;
   }
+  if (quality === 'lossless') return null;
   return downloadUrl[downloadUrl.length - 1]?.url || null;
 }
 

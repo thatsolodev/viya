@@ -12,6 +12,7 @@ import { JamModal } from './src/components/JamModal';
 import { ImportPlaylistModal } from './src/components/ImportPlaylistModal';
 import { OnboardingModal } from './src/components/OnboardingModal';
 import { PlaylistPickerModal } from './src/components/PlaylistPickerModal';
+import { UpdateModal } from './src/components/UpdateModal';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SearchScreen } from './src/screens/SearchScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
@@ -311,6 +312,7 @@ const AppShell: React.FC = () => {
       <ImportPlaylistModal />
       <OnboardingModal />
       <PlaylistPickerModal />
+      <UpdateModal />
 
       {notice && (
         <View style={[styles.toast, isDesktop && styles.toastDesktop]} pointerEvents="none">

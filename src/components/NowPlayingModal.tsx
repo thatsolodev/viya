@@ -1,7 +1,8 @@
 import React from 'react';
-import { Image, Modal, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Image, Modal, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
+import { useSwipeTrack } from '../hooks/useSwipeTrack';
 import { COLORS, ICON_SIZES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { formatDuration } from '../utils/format';
 import { useCoverColors } from '../utils/colorExtractor';
@@ -38,6 +39,10 @@ export const NowPlayingModal: React.FC = () => {
   } = usePlayer();
 
   const coverPalette = useCoverColors(currentTrack.artworkUrl, currentTrack.accentColor);
+  const { translateX: artTranslateX, panHandlers: artSwipeHandlers } = useSwipeTrack({
+    onNext: nextTrack,
+    onPrev: prevTrack,
+  });
 
   if (!isNowPlayingModalOpen) return null;
   const liked = isTrackLiked(currentTrack.id);
@@ -114,14 +119,17 @@ export const NowPlayingModal: React.FC = () => {
           </Pressable>
         </View>
 
-        <View style={styles.artworkArea}>
+        <Animated.View
+          style={[styles.artworkArea, { transform: [{ translateX: artTranslateX }] }]}
+          {...artSwipeHandlers}
+        >
           <Artwork
             uri={currentTrack.artworkUrl}
             size={artSize}
             rounded="md"
             fallbackColor={currentTrack.accentColor}
           />
-        </View>
+        </Animated.View>
 
         <View style={styles.metaRow}>
           <View style={{ flex: 1, minWidth: 0 }}>

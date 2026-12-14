@@ -477,19 +477,51 @@ function matchesAudioFormat(mimeType: string, format: AudioFormatOption): boolea
   return lower.includes('mp4') || lower.includes('aac') || lower.includes('m4a');
 }
 
-function rankFormatsByQuality<T extends { bitrate?: number; mimeType?: string }>(
+function inferItagBitrateBps(itag?: number): number {
+  switch (itag) {
+    case 774:
+    case 141:
+      return 256_000;
+    case 251:
+      return 160_000;
+    case 140:
+      return 128_000;
+    case 250:
+      return 70_000;
+    case 249:
+      return 50_000;
+    case 139:
+      return 48_000;
+    default:
+      return 0;
+  }
+}
+
+function normalizeBitrateBps(rawBitrate?: number, itag?: number): number {
+  const n = Number(rawBitrate) || 0;
+  if (n > 0) {
+    return n < 1000 ? n * 1000 : n;
+  }
+  return inferItagBitrateBps(itag);
+}
+
+function rankFormatsByQuality<T extends { bitrate?: number; mimeType?: string; itag?: number; isHls?: boolean }>(
   items: T[],
   quality: AudioQualityOption,
   audioFormat: AudioFormatOption
 ): T[] {
   const target = getTargetBitrateBps(quality);
   return [...items].sort((a, b) => {
+    const aHls = a.isHls ? 1 : 0;
+    const bHls = b.isHls ? 1 : 0;
+    if (aHls !== bHls) return aHls - bHls;
+
     const aFmt = matchesAudioFormat(String(a.mimeType || ''), audioFormat) ? 1 : 0;
     const bFmt = matchesAudioFormat(String(b.mimeType || ''), audioFormat) ? 1 : 0;
     if (aFmt !== bFmt) return bFmt - aFmt;
 
-    const aBitrate = Number(a.bitrate) || 0;
-    const bBitrate = Number(b.bitrate) || 0;
+    const aBitrate = normalizeBitrateBps(a.bitrate, a.itag);
+    const bBitrate = normalizeBitrateBps(b.bitrate, b.itag);
     if (quality === 'lossless') return bBitrate - aBitrate;
 
     // Prefer streams at or below target bitrate (highest first), then closest above target

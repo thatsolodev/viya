@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
+import { useSwipeTrack } from '../hooks/useSwipeTrack';
 import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { formatDuration } from '../utils/format';
 import { Artwork } from './Artwork';
@@ -83,17 +84,20 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
 
   const liked = isTrackLiked(currentTrack.id);
   const progress = durationSec > 0 ? Math.min(1, positionSec / durationSec) : 0;
+  const { translateX: miniTranslateX, panHandlers: miniSwipeHandlers } = useSwipeTrack({
+    onNext: nextTrack,
+    onPrev: prevTrack,
+    threshold: 45,
+  });
 
   if (!isDesktop) {
     return (
-      <Pressable
-        onPress={() => setNowPlayingModalOpen(true)}
-        style={[
-          styles.mobileMiniPlayer,
-          { backgroundColor: COLORS.bgMiniPlayer },
-        ]}
-      >
-        <View style={styles.mobileTopRow}>
+      <View style={[styles.mobileMiniPlayer, { backgroundColor: COLORS.bgMiniPlayer }]} {...miniSwipeHandlers}>
+        <Pressable
+          onPress={() => setNowPlayingModalOpen(true)}
+          style={{ flex: 1, justifyContent: 'space-between' }}
+        >
+          <Animated.View style={[styles.mobileTopRow, { transform: [{ translateX: miniTranslateX }] }]}>
           <Artwork
             uri={currentTrack.artworkUrl}
             size={42}
@@ -178,11 +182,12 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
               />
             </Pressable>
           </View>
-        </View>
-        <View style={styles.mobileProgressTrack}>
-          <View style={[styles.mobileProgressFill, { width: `${progress * 100}%` }]} />
-        </View>
-      </Pressable>
+          </Animated.View>
+          <View style={styles.mobileProgressTrack}>
+            <View style={[styles.mobileProgressFill, { width: `${progress * 100}%` }]} />
+          </View>
+        </Pressable>
+      </View>
     );
   }
 

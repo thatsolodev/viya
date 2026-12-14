@@ -488,43 +488,56 @@ export async function generateMeldHomeRecommendations(params: {
 /**
  * Builds a Spotify-style Song Radio queue using Meld's artist overview + related artists' top tracks.
  */
+function normalizeTitleForDedup(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/\s*[\(\[].*?[\)\]]/g, '')
+    .replace(/[^a-z0-9\u0900-\u097f]+/g, ' ')
+    .trim();
+}
+
 async function fetchSpotifyRadioFallbackTracks(seedTrack: Track): Promise<Track[]> {
   const primaryArtist = seedTrack.artistName.split(',')[0].trim();
-  const searchQuery = primaryArtist ? `${primaryArtist} ${seedTrack.title}` : seedTrack.title;
+  const seedNormTitle = normalizeTitleForDedup(seedTrack.title);
   const searchedTracks: Track[] = [];
   const existingIds = new Set<string>([seedTrack.id]);
+  const seenTitles = new Set<string>(seedNormTitle ? [seedNormTitle] : []);
+
+  const addUniqueTracks = (tracks: Track[]) => {
+    for (const t of tracks) {
+      if (existingIds.has(t.id)) continue;
+      const norm = normalizeTitleForDedup(t.title);
+      if (norm && (seenTitles.has(norm) || (seedNormTitle && norm.includes(seedNormTitle)))) {
+        continue;
+      }
+      searchedTracks.push(t);
+      existingIds.add(t.id);
+      if (norm) seenTitles.add(norm);
+    }
+  };
 
   try {
-    const res = await searchSpotify(searchQuery, 20);
-    for (const t of res.tracks) {
-      if (!existingIds.has(t.id)) {
-        searchedTracks.push(t);
-        existingIds.add(t.id);
-      }
-    }
-    if (searchedTracks.length < 5 && primaryArtist) {
-      const artistRes = await searchSpotify(primaryArtist, 15);
-      for (const t of artistRes.tracks) {
-        if (!existingIds.has(t.id)) {
-          searchedTracks.push(t);
-          existingIds.add(t.id);
-        }
-      }
+    if (primaryArtist) {
+      const artistRes = await searchSpotify(primaryArtist, 20);
+      addUniqueTracks(artistRes.tracks);
+      const mixRes = await searchSpotify(`${primaryArtist} radio`, 15);
+      addUniqueTracks(mixRes.tracks);
     }
   } catch {
     // Fallback to local pool in caller
   }
 
-  return searchedTracks;
+  return seededShuffle(searchedTracks, Date.now());
 }
 
 export async function buildMeldSongRadioQueue(
   seedTrack: Track,
   fallbackPool: Track[]
 ): Promise<{ queue: Track[]; discoveredArtists: Artist[] }> {
-  const seedArtist: Artist = {
+  const primaryArtistName = seedTrack.artistName.split(',')[0].trim() || seedTrack.artistName;
+  let seedArtist: Artist = {
     id: seedTrack.artistId,
-    name: seedTrack.artistName.split(',')[0].trim() || seedTrack.artistName,
+    name: primaryArtistName,
     imageUrl: seedTrack.artworkUrl,
     monthlyListeners: 'Spotify Artist',
     verified: true,
@@ -533,15 +546,39 @@ export async function buildMeldSongRadioQueue(
     accentColor: seedTrack.accentColor,
   };
 
-  const seedOverview = await fetchSpotifyArtistOverview(seedArtist);
+  let seedOverview = await fetchSpotifyArtistOverview(seedArtist);
+  if (!seedOverview && primaryArtistName) {
+    try {
+      const artistSearch = await searchSpotify(primaryArtistName, 5);
+      const resolvedArtist = artistSearch.artists.find((a) => a.id && a.id !== seedTrack.artistId) || artistSearch.artists[0];
+      if (resolvedArtist) {
+        seedArtist = resolvedArtist;
+        seedOverview = await fetchSpotifyArtistOverview(resolvedArtist);
+      }
+    } catch {
+      // Ignore artist resolution failure
+    }
+  }
+
   if (!seedOverview) {
     const searchedTracks = await fetchSpotifyRadioFallbackTracks(seedTrack);
     const combinedIds = new Set(searchedTracks.map((t) => t.id));
+    const seedNormTitle = normalizeTitleForDedup(seedTrack.title);
     const sameArtist = fallbackPool.filter(
-      (t) => t.id !== seedTrack.id && t.artistId === seedTrack.artistId && !combinedIds.has(t.id)
+      (t) =>
+        t.id !== seedTrack.id &&
+        t.artistId === seedTrack.artistId &&
+        !combinedIds.has(t.id) &&
+        normalizeTitleForDedup(t.title) !== seedNormTitle
     );
     const others = fallbackPool
-      .filter((t) => t.id !== seedTrack.id && t.artistId !== seedTrack.artistId && !combinedIds.has(t.id))
+      .filter(
+        (t) =>
+          t.id !== seedTrack.id &&
+          t.artistId !== seedTrack.artistId &&
+          !combinedIds.has(t.id) &&
+          normalizeTitleForDedup(t.title) !== seedNormTitle
+      )
       .sort(() => Math.random() - 0.5);
     return {
       queue: [seedTrack, ...searchedTracks, ...sameArtist, ...others],
