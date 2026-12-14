@@ -1,7 +1,9 @@
 import Constants from 'expo-constants';
 import { fetchWithTimeout } from '../utils/network';
+import { readPersisted, writePersisted } from '../utils/storage';
 
 const GITHUB_RELEASES_LATEST_URL = 'https://api.github.com/repos/thatsolodev/viya/releases/latest';
+const DOWNLOADED_UPDATE_KEY = 'viya_downloaded_update_version';
 
 export interface AppUpdateInfo {
   version: string;
@@ -32,7 +34,11 @@ export function isNewerVersion(remote: string, current: string): boolean {
 }
 
 export function getCurrentAppVersion(): string {
-  return Constants.expoConfig?.version || '1.0.0';
+  return Constants.expoConfig?.version || '1.0.1';
+}
+
+export async function markUpdateDownloaded(version: string): Promise<void> {
+  await writePersisted(DOWNLOADED_UPDATE_KEY, version.replace(/^v/i, ''));
 }
 
 export async function checkForGitHubUpdate(): Promise<AppUpdateInfo | null> {
@@ -61,7 +67,13 @@ export async function checkForGitHubUpdate(): Promise<AppUpdateInfo | null> {
     if (data.draft || data.prerelease || !data.tag_name) return null;
 
     const currentVersion = getCurrentAppVersion();
-    if (!isNewerVersion(data.tag_name, currentVersion)) return null;
+    const remoteVersion = data.tag_name.replace(/^v/i, '');
+    if (!isNewerVersion(remoteVersion, currentVersion)) return null;
+
+    const alreadyDownloaded = await readPersisted<string>(DOWNLOADED_UPDATE_KEY);
+    if (alreadyDownloaded && !isNewerVersion(remoteVersion, alreadyDownloaded)) {
+      return null;
+    }
 
     const apkAsset = data.assets?.find(
       (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk') && a.browser_download_url
@@ -70,7 +82,7 @@ export async function checkForGitHubUpdate(): Promise<AppUpdateInfo | null> {
     if (!downloadUrl) return null;
 
     return {
-      version: data.tag_name.replace(/^v/i, ''),
+      version: remoteVersion,
       releaseName: data.name || `Viya ${data.tag_name}`,
       notes: (data.body || '').trim(),
       downloadUrl,

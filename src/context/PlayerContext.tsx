@@ -798,7 +798,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   const loadedTrackKeyRef = useRef<string | null>(null);
   const activeEngineRef = useRef<'stream' | 'yt' | null>(null);
   const nativePlayingSyncRef = useRef<boolean | null>(null);
-  const preloadedNextRef = useRef<{
+  const preloadedNextMapRef = useRef<Map<string, {
     trackId: string;
     audioQuality: AppSettings['audioQuality'];
     audioFormat: AppSettings['audioFormat'];
@@ -806,7 +806,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     headers?: Record<string, string>;
     fallbacks: ResolvedAudioCandidate[];
     match: TrackMatchRecord | null;
-  } | null>(null);
+  }>>(new Map());
+  const consecutiveErrorSkipsRef = useRef(0);
   const positionSecRef = useRef(0);
   positionSecRef.current = positionSec;
   const effectiveVolumeRef = useRef(effectiveVolume);
@@ -828,6 +829,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   useEffect(() => {
     streamPlayer.setCallbacks({
       onTimeUpdate: (sec) => {
+        if (sec > 1) {
+          consecutiveErrorSkipsRef.current = 0;
+        }
         setPositionSec(sec);
       },
       onDuration: (dur) => {
@@ -843,6 +847,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         prevTrackRef.current();
       },
       onPlayingChange: (playing) => {
+        if (playing) {
+          consecutiveErrorSkipsRef.current = 0;
+        }
         nativePlayingSyncRef.current = playing;
         setIsPlaying(playing);
       },
@@ -907,8 +914,14 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
             }
             activeEngineRef.current = null;
             setStreamActive(false);
-            setIsPlaying(false);
-            notify(errMsg ? `Playback error: ${errMsg}` : 'Audio stream unavailable on this track');
+            if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
+              consecutiveErrorSkipsRef.current += 1;
+              notify('Skipping unavailable track…');
+              nextTrackRef.current();
+            } else {
+              setIsPlaying(false);
+              notify(errMsg ? `Playback error: ${errMsg}` : 'Audio stream unavailable on this track');
+            }
           })();
           return;
         }
@@ -924,8 +937,14 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         } else {
           activeEngineRef.current = null;
           setStreamActive(false);
-          setIsPlaying(false);
-          notify(errMsg ? `Playback error: ${errMsg}` : 'Audio stream unavailable on this track');
+          if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
+            consecutiveErrorSkipsRef.current += 1;
+            notify('Skipping unavailable track…');
+            nextTrackRef.current();
+          } else {
+            setIsPlaying(false);
+            notify(errMsg ? `Playback error: ${errMsg}` : 'Audio stream unavailable on this track');
+          }
         }
       },
     });
@@ -996,62 +1015,77 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     streamPlayer.stopForTransition();
 
     const currentAudioFormat = settings.audioFormat || 'auto';
-    const prewarmNextTrack = (upcoming: Track | undefined) => {
-      if (!upcoming || upcoming.id === FALLBACK_TRACK.id) return;
-      if (preloadedNextRef.current?.trackId === upcoming.id &&
-          preloadedNextRef.current.audioQuality === settings.audioQuality &&
-          preloadedNextRef.current.audioFormat === currentAudioFormat) {
-        return;
-      }
-      void (async () => {
-        try {
-          if (Platform.OS !== 'web' && currentAudioFormat !== 'opus') {
-            const saavnUrl = await fetchSaavnStreamForTrack(upcoming, settings.audioQuality);
-            if (saavnUrl) {
-              preloadedNextRef.current = {
+    const prewarmTracks = (upcomingList: Track[]) => {
+      for (const upcoming of upcomingList) {
+        if (!upcoming || upcoming.id === FALLBACK_TRACK.id) continue;
+        const existing = preloadedNextMapRef.current.get(upcoming.id);
+        if (
+          existing &&
+          existing.audioQuality === settings.audioQuality &&
+          existing.audioFormat === currentAudioFormat
+        ) {
+          continue;
+        }
+        void (async () => {
+          try {
+            if (Platform.OS !== 'web' && currentAudioFormat !== 'opus') {
+              const saavnUrl = await fetchSaavnStreamForTrack(upcoming, settings.audioQuality);
+              if (saavnUrl) {
+                if (preloadedNextMapRef.current.size >= 5) {
+                  const oldest = preloadedNextMapRef.current.keys().next().value;
+                  if (oldest !== undefined) preloadedNextMapRef.current.delete(oldest);
+                }
+                preloadedNextMapRef.current.set(upcoming.id, {
+                  trackId: upcoming.id,
+                  audioQuality: settings.audioQuality,
+                  audioFormat: currentAudioFormat,
+                  url: saavnUrl,
+                  fallbacks: [],
+                  match: null,
+                });
+                return;
+              }
+            }
+            const upcomingMatch = await resolveTrackToYouTube(upcoming);
+            if (!upcomingMatch) return;
+            const upcomingCandidates = await fetchYouTubeAudioCandidates(
+              upcomingMatch.youtubeId,
+              settings.audioQuality,
+              currentAudioFormat
+            );
+            if (upcomingCandidates[0]) {
+              if (preloadedNextMapRef.current.size >= 5) {
+                const oldest = preloadedNextMapRef.current.keys().next().value;
+                if (oldest !== undefined) preloadedNextMapRef.current.delete(oldest);
+              }
+              preloadedNextMapRef.current.set(upcoming.id, {
                 trackId: upcoming.id,
                 audioQuality: settings.audioQuality,
                 audioFormat: currentAudioFormat,
-                url: saavnUrl,
-                fallbacks: [],
-                match: null,
-              };
-              return;
+                url: upcomingCandidates[0].url,
+                headers: upcomingCandidates[0].headers,
+                fallbacks: upcomingCandidates.slice(1),
+                match: upcomingMatch,
+              });
             }
+          } catch {
+            // Best-effort pre-resolution
           }
-          const upcomingMatch = await resolveTrackToYouTube(upcoming);
-          if (!upcomingMatch) return;
-          const upcomingCandidates = await fetchYouTubeAudioCandidates(
-            upcomingMatch.youtubeId,
-            settings.audioQuality,
-            currentAudioFormat
-          );
-          if (upcomingCandidates[0]) {
-            preloadedNextRef.current = {
-              trackId: upcoming.id,
-              audioQuality: settings.audioQuality,
-              audioFormat: currentAudioFormat,
-              url: upcomingCandidates[0].url,
-              headers: upcomingCandidates[0].headers,
-              fallbacks: upcomingCandidates.slice(1),
-              match: upcomingMatch,
-            };
-          }
-        } catch {
-          // Best-effort pre-resolution
-        }
-      })();
+        })();
+      }
+    };
+    const prewarmNextTrack = (upcoming: Track | undefined) => {
+      prewarmTracks([upcoming, queue[currentIndex + 2]].filter((t): t is Track => Boolean(t)));
     };
 
     // Fast synchronous path if next track was already pre-resolved (critical for screen-off autoplay)
-    const preloaded = preloadedNextRef.current;
+    const preloaded = preloadedNextMapRef.current.get(currentTrack.id);
     if (
       preloaded &&
-      preloaded.trackId === currentTrack.id &&
       preloaded.audioQuality === settings.audioQuality &&
       preloaded.audioFormat === currentAudioFormat
     ) {
-      preloadedNextRef.current = null;
+      preloadedNextMapRef.current.delete(currentTrack.id);
       const resumeAt = positionSecRef.current;
       fallbackStreamsRef.current = preloaded.fallbacks;
       if (preloaded.match) {
@@ -1173,7 +1207,14 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         if (!cancelled) {
           setStreamActive(false);
           setIsResolvingStream(false);
-          notify('Could not load audio stream for this track');
+          if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
+            consecutiveErrorSkipsRef.current += 1;
+            notify('Skipping unavailable track…');
+            nextTrackRef.current();
+          } else {
+            setIsPlaying(false);
+            notify('Could not load audio stream for this track');
+          }
         }
       } catch {
         if (!cancelled) {

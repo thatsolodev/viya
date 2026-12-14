@@ -151,11 +151,11 @@ class StreamAudioPlayer {
         if (status.playing) {
           this.pendingNativePlay = false;
         } else if (status.isLoaded && !status.isBuffering) {
-          this.pendingNativePlay = false;
           playlist.play();
         }
       } else if (
         status.isLoaded &&
+        !status.isBuffering &&
         this.lastNativePlaying !== null &&
         status.playing !== this.lastNativePlaying
       ) {
@@ -253,6 +253,7 @@ class StreamAudioPlayer {
         if (this.currentUrl !== url || !playlist) {
           previousPlaylistToDestroy = this.nativePlaylist;
           this.currentUrl = url;
+          this.lastNativePlaying = null;
           this.handledTrackEnd = false;
           this.notifiedDurationForCurrent = false;
           const resolvedHeaders =

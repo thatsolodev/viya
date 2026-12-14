@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { AppUpdateInfo, checkForGitHubUpdate, getCurrentAppVersion } from '../services/updateService';
+import { AppUpdateInfo, checkForGitHubUpdate, getCurrentAppVersion, markUpdateDownloaded } from '../services/updateService';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 
 export const UpdateModal: React.FC = () => {
@@ -26,6 +26,7 @@ export const UpdateModal: React.FC = () => {
   if (!update || dismissed) return null;
 
   const handleDownload = () => {
+    void markUpdateDownloaded(update.version);
     void Linking.openURL(update.downloadUrl);
     setDismissed(true);
   };
