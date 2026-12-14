@@ -6,7 +6,7 @@ import {
   registerSabrProxy,
   registerStreamProxy,
 } from '../../modules/viya-potoken';
-import { Track } from '../types/music';
+import { AudioFormatOption, AudioQualityOption, Track } from '../types/music';
 import { BoundedMap, fetchWithTimeout, getInnerTubeBase, getProxyBaseUrl } from '../utils/network';
 import {
   CandidateKind,
@@ -455,33 +455,67 @@ export async function resolveTrackToYouTube(track: Track): Promise<TrackMatchRec
 
 const streamCache = new BoundedMap<string, { url: string; expiresAt: number }>(150);
 
+function getTargetBitrateBps(quality: AudioQualityOption): number {
+  switch (quality) {
+    case 'low':
+      return 48_000;
+    case 'normal':
+      return 96_000;
+    case 'medium':
+      return 128_000;
+    case 'high':
+      return 256_000;
+    case 'lossless':
+      return Number.MAX_SAFE_INTEGER;
+  }
+}
+
+function matchesAudioFormat(mimeType: string, format: AudioFormatOption): boolean {
+  if (format === 'auto') return true;
+  const lower = mimeType.toLowerCase();
+  if (format === 'opus') return lower.includes('opus') || lower.includes('webm');
+  return lower.includes('mp4') || lower.includes('aac') || lower.includes('m4a');
+}
+
+function rankFormatsByQuality<T extends { bitrate?: number; mimeType?: string }>(
+  items: T[],
+  quality: AudioQualityOption,
+  audioFormat: AudioFormatOption
+): T[] {
+  const target = getTargetBitrateBps(quality);
+  return [...items].sort((a, b) => {
+    const aFmt = matchesAudioFormat(String(a.mimeType || ''), audioFormat) ? 1 : 0;
+    const bFmt = matchesAudioFormat(String(b.mimeType || ''), audioFormat) ? 1 : 0;
+    if (aFmt !== bFmt) return bFmt - aFmt;
+
+    const aBitrate = Number(a.bitrate) || 0;
+    const bBitrate = Number(b.bitrate) || 0;
+    if (quality === 'lossless') return bBitrate - aBitrate;
+
+    // Prefer streams at or below target bitrate (highest first), then closest above target
+    const aWithin = aBitrate > 0 && aBitrate <= target ? 1 : 0;
+    const bWithin = bBitrate > 0 && bBitrate <= target ? 1 : 0;
+    if (aWithin !== bWithin) return bWithin - aWithin;
+    if (aWithin && bWithin) return bBitrate - aBitrate;
+    return Math.abs(aBitrate - target) - Math.abs(bBitrate - target);
+  });
+}
+
 function pickBestAudioFormat(
   streamingData: any,
-  quality: 'normal' | 'high' | 'lossless' = 'high'
+  quality: AudioQualityOption = 'high',
+  audioFormat: AudioFormatOption = 'auto'
 ): string | null {
   const formats = [
     ...(streamingData?.adaptiveFormats || []),
     ...(streamingData?.formats || []),
   ];
-  const audioOnly = formats
-    .filter((f: any) => f?.url && String(f?.mimeType || '').startsWith('audio/'))
-    .sort((a: any, b: any) => {
-      const aMp4 = String(a.mimeType).includes('audio/mp4') ? 1 : 0;
-      const bMp4 = String(b.mimeType).includes('audio/mp4') ? 1 : 0;
-      if (aMp4 !== bMp4) return bMp4 - aMp4;
-      const aBitrate = Number(a.bitrate) || 0;
-      const bBitrate = Number(b.bitrate) || 0;
-      return quality === 'normal' ? aBitrate - bBitrate : bBitrate - aBitrate;
-    });
+  const audioOnly = rankFormatsByQuality(
+    formats.filter((f: any) => f?.url && String(f?.mimeType || '').startsWith('audio/')),
+    quality,
+    audioFormat
+  );
 
-  if (quality === 'normal' && audioOnly.length > 0) {
-    const low = audioOnly.find((f: any) => (Number(f.bitrate) || 0) <= 105_000);
-    return (low || audioOnly[0]).url;
-  }
-  if (quality === 'high' && audioOnly.length > 1) {
-    const high = audioOnly.find((f: any) => (Number(f.bitrate) || 0) <= 180_000);
-    if (high?.url) return high.url;
-  }
   if (audioOnly[0]?.url) return audioOnly[0].url;
   const anyPlayable = formats.find((f: any) => Boolean(f?.url));
   return anyPlayable?.url || null;
@@ -551,9 +585,10 @@ async function toPlaybackCandidates(
 
 export async function fetchYouTubeAudioCandidates(
   videoId: string,
-  quality: 'normal' | 'high' | 'lossless' = 'high'
+  quality: AudioQualityOption = 'high',
+  audioFormat: AudioFormatOption = 'auto'
 ): Promise<ResolvedAudioCandidate[]> {
-  const cacheKey = `${videoId}:${quality}`;
+  const cacheKey = `${videoId}:${quality}:${audioFormat}`;
   const cached = streamCandidatesCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return toPlaybackCandidates(cached.candidates);
@@ -563,7 +598,11 @@ export async function fetchYouTubeAudioCandidates(
   const seen = new Set<string>();
 
   if (Platform.OS === 'android') {
-    const newPipeStreams = await extractNewPipeStreams(videoId);
+    const newPipeStreams = rankFormatsByQuality(
+      await extractNewPipeStreams(videoId),
+      quality,
+      audioFormat
+    );
     console.log(`[YTPlayer] newPipe vid=${videoId} count=${newPipeStreams.length}`);
     for (const s of newPipeStreams) {
       if (s?.url && !seen.has(s.url)) {
@@ -680,7 +719,7 @@ export async function fetchYouTubeAudioCandidates(
         continue;
       }
       const json = await res.json();
-      const rawUrl = pickBestAudioFormat(json?.streamingData, quality);
+      const rawUrl = pickBestAudioFormat(json?.streamingData, quality, audioFormat);
       const sabrUrl: string | undefined = json?.streamingData?.serverAbrStreamingUrl;
       const ucfgB64: string | undefined =
         json?.playerConfig?.mediaCommonConfig?.mediaUstreamerRequestConfig?.videoPlaybackUstreamerConfig;
@@ -757,8 +796,9 @@ export async function fetchYouTubeAudioCandidates(
 
 export async function fetchYouTubeAudioStream(
   videoId: string,
-  quality: 'normal' | 'high' | 'lossless' = 'high'
+  quality: AudioQualityOption = 'high',
+  audioFormat: AudioFormatOption = 'auto'
 ): Promise<string | null> {
-  const list = await fetchYouTubeAudioCandidates(videoId, quality);
+  const list = await fetchYouTubeAudioCandidates(videoId, quality, audioFormat);
   return list[0]?.url || null;
 }

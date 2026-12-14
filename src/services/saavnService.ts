@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { Track } from '../types/music';
+import { AudioQualityOption, Track } from '../types/music';
 import { decryptSaavnUrl } from '../utils/desEcb';
 import { fetchWithTimeout } from '../utils/network';
 import { MatchCandidate, bestCandidate } from './trackMatcher';
@@ -18,15 +18,17 @@ function decodeHtmlEntities(str: string): string {
 
 function pickSaavnQualityUrl(
   downloadUrl: Array<{ quality?: string; url?: string }> | undefined,
-  quality: 'normal' | 'high' | 'lossless'
+  quality: AudioQualityOption
 ): string | null {
   if (!Array.isArray(downloadUrl) || downloadUrl.length === 0) return null;
   const preferredOrder =
-    quality === 'normal'
-      ? ['96kbps', '48kbps', '160kbps', '320kbps']
-      : quality === 'high'
-        ? ['160kbps', '320kbps', '96kbps']
-        : ['320kbps', '160kbps', '96kbps'];
+    quality === 'low'
+      ? ['48kbps', '96kbps', '160kbps', '320kbps']
+      : quality === 'normal'
+        ? ['96kbps', '48kbps', '160kbps', '320kbps']
+        : quality === 'medium'
+          ? ['160kbps', '96kbps', '320kbps']
+          : ['320kbps', '160kbps', '96kbps'];
 
   for (const q of preferredOrder) {
     const found = downloadUrl.find((d) => d?.quality === q && d?.url);
@@ -157,7 +159,7 @@ async function querySaavnCandidates(
  */
 export async function fetchSaavnStreamForTrack(
   track: Track,
-  quality: 'normal' | 'high' | 'lossless' = 'high'
+  quality: AudioQualityOption = 'high'
 ): Promise<string | null> {
   const cleanTitle = cleanSaavnTitle(track.title) || track.title;
   const primaryArtist = track.artistName.split(',')[0].trim();

@@ -161,6 +161,7 @@ const PlayerContext = createContext<PlayerContextValue | null>(null);
 
 const INITIAL_SETTINGS: AppSettings = {
   audioQuality: 'high',
+  audioFormat: 'auto',
   crossfadeSeconds: 4,
   gaplessPlayback: true,
   normalizeVolume: true,
@@ -860,7 +861,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
                 activeYoutubeIdRef.current = match.youtubeId;
                 const ytCandidates = await fetchYouTubeAudioCandidates(
                   match.youtubeId,
-                  settings.audioQuality
+                  settings.audioQuality,
+                  settings.audioFormat || 'auto'
                 );
                 if (currentTrackRef.current.id !== trackSnap.id) return;
                 const first = ytCandidates[0];
@@ -928,7 +930,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
 
   // Reset loaded track state only when the actual track, version, or audio quality changes
   useEffect(() => {
-    const key = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}`;
+    const key = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}:${settings.audioFormat || 'auto'}`;
     if (loadedTrackKeyRef.current && loadedTrackKeyRef.current !== key) {
       loadedTrackKeyRef.current = null;
       activeEngineRef.current = null;
@@ -937,7 +939,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       ytIframePlayer.stop();
       streamPlayer.clear();
     }
-  }, [currentTrack.id, matchRevision, settings.audioQuality]);
+  }, [currentTrack.id, matchRevision, settings.audioQuality, settings.audioFormat]);
 
   // Play / Pause / Load current track without resetting position on pause-resume
   useEffect(() => {
@@ -949,7 +951,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       return;
     }
 
-    const key = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}`;
+    const key = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}:${settings.audioFormat || 'auto'}`;
     if (loadedTrackKeyRef.current === key && activeEngineRef.current) {
       if (activeEngineRef.current === 'stream') {
         streamPlayer.play();
@@ -965,7 +967,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     setIsResolvingStream(true);
     setStreamActive(false);
     ytIframePlayer.stop();
-    streamPlayer.pause();
+    streamPlayer.clear();
 
     (async () => {
       try {
@@ -1009,7 +1011,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           }
           const candidates = await fetchYouTubeAudioCandidates(
             match.youtubeId,
-            settings.audioQuality
+            settings.audioQuality,
+            settings.audioFormat || 'auto'
           );
           if (cancelled) return;
 
@@ -1039,7 +1042,11 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
               resolveTrackToYouTube(upcoming)
                 .then((upcomingMatch) => {
                   if (settings.gaplessPlayback && offset === 0 && upcomingMatch) {
-                    return fetchYouTubeAudioCandidates(upcomingMatch.youtubeId, settings.audioQuality);
+                    return fetchYouTubeAudioCandidates(
+                      upcomingMatch.youtubeId,
+                      settings.audioQuality,
+                      settings.audioFormat || 'auto'
+                    );
                   }
                   return null;
                 })
@@ -1079,7 +1086,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     return () => {
       cancelled = true;
     };
-  }, [isPlaying, currentTrack.id, matchRevision, settings.audioQuality]);
+  }, [isPlaying, currentTrack.id, matchRevision, settings.audioQuality, settings.audioFormat]);
 
   // Sync volume changes without re-resolving the stream
   useEffect(() => {
@@ -1358,6 +1365,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
 
   const startSongRadio = useCallback(
     (track: Track) => {
+      userPlaybackInteractedRef.current = true;
+      setShuffle(false);
       const pool = catalogTracks.length > 0 ? catalogTracks : queue;
       const sameArtist = pool.filter((t) => t.id !== track.id && t.artistId === track.artistId);
       const others = pool
@@ -1385,7 +1394,14 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           setQueue((prev) => {
             const current = prev[0];
             if (!current || current.id !== track.id) return prev;
-            return meldQueue;
+            if (currentTrackRef.current.id === track.id) {
+              return meldQueue;
+            }
+            const activeIdx = prev.findIndex((t) => t.id === currentTrackRef.current.id);
+            if (activeIdx <= 0) return meldQueue;
+            const head = prev.slice(0, activeIdx + 1);
+            const headIds = new Set(head.map((t) => t.id));
+            return [...head, ...meldQueue.filter((t) => !headIds.has(t.id))];
           });
         })
         .catch(() => {

@@ -30,6 +30,8 @@ class StreamAudioPlayer {
   private nativeLoadNonce = 0;
   private pendingNativePlay = false;
   private suppressTrackChanged = false;
+  private handledTrackEnd = false;
+  private notifiedDurationForCurrent = false;
   private lastNativePlaying: boolean | null = null;
   private lastMetadata: AudioMetadata | undefined = undefined;
   private currentUrl = '';
@@ -74,6 +76,7 @@ class StreamAudioPlayer {
     if (this.nativePlaylist) {
       try {
         this.nativePlaylist.pause();
+        this.nativePlaylist.clear();
         this.nativePlaylist.clearLockScreenControls();
         this.nativePlaylist.destroy();
       } catch {
@@ -84,13 +87,14 @@ class StreamAudioPlayer {
 
     const playlist = createAudioPlaylist({
       sources,
-      updateInterval: 500,
+      updateInterval: 250,
       loop: 'none',
     });
     playlist.volume = this.targetVolume;
-    playlist.addListener('trackChanged', ({ previousIndex, currentIndex }) => {
-      if (this.suppressTrackChanged || !this.currentUrl) return;
-      if (previousIndex === 1 && currentIndex === 2) {
+    playlist.addListener('trackChanged', ({ currentIndex }) => {
+      if (this.suppressTrackChanged || !this.currentUrl || this.handledTrackEnd) return;
+      if (currentIndex === 2) {
+        this.handledTrackEnd = true;
         this.pendingNativePlay = false;
         this.lastNativePlaying = false;
         playlist.pause();
@@ -99,7 +103,8 @@ class StreamAudioPlayer {
         } else {
           this.callbacks?.onEnded();
         }
-      } else if (previousIndex === 1 && currentIndex === 0) {
+      } else if (currentIndex === 0) {
+        this.handledTrackEnd = true;
         this.pendingNativePlay = false;
         this.lastNativePlaying = false;
         playlist.pause();
@@ -107,6 +112,18 @@ class StreamAudioPlayer {
       }
     });
     playlist.addListener('playlistStatusUpdate', (status) => {
+      if (status.currentIndex === 2 && !this.suppressTrackChanged && !this.handledTrackEnd && this.currentUrl) {
+        this.handledTrackEnd = true;
+        this.pendingNativePlay = false;
+        this.lastNativePlaying = false;
+        playlist.pause();
+        if (this.callbacks?.onNext) {
+          this.callbacks.onNext();
+        } else {
+          this.callbacks?.onEnded();
+        }
+        return;
+      }
       if (status.currentIndex !== 1) return;
       const rawErr = (status as { error?: string | { message?: string } }).error;
       const statusErr = typeof rawErr === 'string' ? rawErr : rawErr?.message;
@@ -116,12 +133,25 @@ class StreamAudioPlayer {
         return;
       }
       if (Number.isFinite(status.currentTime)) {
-        this.callbacks?.onTimeUpdate(Math.floor(status.currentTime));
+        this.callbacks?.onTimeUpdate(status.currentTime);
       }
       if (Number.isFinite(status.duration) && status.duration > 0) {
         this.callbacks?.onDuration(Math.round(status.duration));
+        if (status.isLoaded && !this.notifiedDurationForCurrent) {
+          this.notifiedDurationForCurrent = true;
+          if (this.lastMetadata) {
+            playlist.setActiveForLockScreen(true, this.lastMetadata, {
+              showNextTrack: true,
+              showPreviousTrack: true,
+              showSeekBackward: false,
+              showSeekForward: false,
+              isLiveStream: false,
+            });
+          }
+        }
       }
-      if (status.didJustFinish) {
+      if (status.didJustFinish && !this.handledTrackEnd) {
+        this.handledTrackEnd = true;
         this.pendingNativePlay = false;
         this.lastNativePlaying = false;
         this.callbacks?.onEnded();
@@ -131,6 +161,7 @@ class StreamAudioPlayer {
         if (status.playing) {
           this.pendingNativePlay = false;
         } else if (status.isLoaded && !status.isBuffering) {
+          this.pendingNativePlay = false;
           playlist.play();
         }
       } else if (
@@ -230,6 +261,8 @@ class StreamAudioPlayer {
         let playlist = this.nativePlaylist;
         if (this.currentUrl !== url || !playlist) {
           this.currentUrl = url;
+          this.handledTrackEnd = false;
+          this.notifiedDurationForCurrent = false;
           const resolvedHeaders =
             headers || (url.includes('googlevideo.com') ? { 'User-Agent': IOS_YT_USER_AGENT } : undefined);
           this.suppressTrackChanged = true;
@@ -353,8 +386,15 @@ class StreamAudioPlayer {
     if (Platform.OS !== 'web') {
       this.nativeLoadNonce += 1;
       if (this.nativePlaylist) {
-        this.nativePlaylist.pause();
-        this.nativePlaylist.clearLockScreenControls();
+        try {
+          this.nativePlaylist.pause();
+          this.nativePlaylist.clear();
+          this.nativePlaylist.clearLockScreenControls();
+          this.nativePlaylist.destroy();
+        } catch {
+          // Ignore cleanup errors
+        }
+        this.nativePlaylist = null;
       }
       return;
     }

@@ -1,5 +1,5 @@
 import { Album, Artist, ArtistOverview, ListeningRecord, Playlist, Track } from '../types/music';
-import { fetchSpotifyArtistOverview } from './spotifyService';
+import { fetchSpotifyArtistOverview, searchSpotify } from './spotifyService';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_FACTOR = 3;
@@ -488,6 +488,36 @@ export async function generateMeldHomeRecommendations(params: {
 /**
  * Builds a Spotify-style Song Radio queue using Meld's artist overview + related artists' top tracks.
  */
+async function fetchSpotifyRadioFallbackTracks(seedTrack: Track): Promise<Track[]> {
+  const primaryArtist = seedTrack.artistName.split(',')[0].trim();
+  const searchQuery = primaryArtist ? `${primaryArtist} ${seedTrack.title}` : seedTrack.title;
+  const searchedTracks: Track[] = [];
+  const existingIds = new Set<string>([seedTrack.id]);
+
+  try {
+    const res = await searchSpotify(searchQuery, 20);
+    for (const t of res.tracks) {
+      if (!existingIds.has(t.id)) {
+        searchedTracks.push(t);
+        existingIds.add(t.id);
+      }
+    }
+    if (searchedTracks.length < 5 && primaryArtist) {
+      const artistRes = await searchSpotify(primaryArtist, 15);
+      for (const t of artistRes.tracks) {
+        if (!existingIds.has(t.id)) {
+          searchedTracks.push(t);
+          existingIds.add(t.id);
+        }
+      }
+    }
+  } catch {
+    // Fallback to local pool in caller
+  }
+
+  return searchedTracks;
+}
+
 export async function buildMeldSongRadioQueue(
   seedTrack: Track,
   fallbackPool: Track[]
@@ -505,13 +535,18 @@ export async function buildMeldSongRadioQueue(
 
   const seedOverview = await fetchSpotifyArtistOverview(seedArtist);
   if (!seedOverview) {
+    const searchedTracks = await fetchSpotifyRadioFallbackTracks(seedTrack);
+    const combinedIds = new Set(searchedTracks.map((t) => t.id));
     const sameArtist = fallbackPool.filter(
-      (t) => t.id !== seedTrack.id && t.artistId === seedTrack.artistId
+      (t) => t.id !== seedTrack.id && t.artistId === seedTrack.artistId && !combinedIds.has(t.id)
     );
     const others = fallbackPool
-      .filter((t) => t.id !== seedTrack.id && t.artistId !== seedTrack.artistId)
+      .filter((t) => t.id !== seedTrack.id && t.artistId !== seedTrack.artistId && !combinedIds.has(t.id))
       .sort(() => Math.random() - 0.5);
-    return { queue: [seedTrack, ...sameArtist, ...others], discoveredArtists: [] };
+    return {
+      queue: [seedTrack, ...searchedTracks, ...sameArtist, ...others],
+      discoveredArtists: [],
+    };
   }
 
   const relatedToFetch = seedOverview.relatedArtists.slice(0, 5);
@@ -539,9 +574,12 @@ export async function buildMeldSongRadioQueue(
     if (i % 2 !== 0) interleaved.push(seedTop[i]);
   }
 
+  const extraSearchTracks =
+    interleaved.length < 5 ? await fetchSpotifyRadioFallbackTracks(seedTrack) : [];
+
   const seen = new Set<string>([seedTrack.id]);
   const radioQueue: Track[] = [seedTrack];
-  for (const t of [...interleaved, ...fallbackPool]) {
+  for (const t of [...interleaved, ...extraSearchTracks, ...fallbackPool]) {
     if (!seen.has(t.id)) {
       seen.add(t.id);
       radioQueue.push(t);

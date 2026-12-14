@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   GestureResponderEvent,
   LayoutChangeEvent,
+  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
@@ -36,13 +37,17 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
 }) => {
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
   const widthRef = useRef(0);
   const hitAreaRef = useRef<React.ComponentRef<typeof View>>(null);
   const valueRef = useRef(value);
   const onChangeRef = useRef(onChange);
   const stepRef = useRef(step);
+  const dragStartRatioRef = useRef(0);
+  const dragRatioRef = useRef(0);
 
   const clamped = clamp01(value);
+  const displayRatio = dragRatio !== null ? dragRatio : clamped;
   valueRef.current = clamped;
   onChangeRef.current = onChange;
   stepRef.current = step;
@@ -158,12 +163,88 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
     };
   }, []);
 
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => Platform.OS !== 'web',
+      onStartShouldSetPanResponderCapture: () => Platform.OS !== 'web',
+      onMoveShouldSetPanResponder: () => Platform.OS !== 'web',
+      onMoveShouldSetPanResponderCapture: () => Platform.OS !== 'web',
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (evt) => {
+        const w = widthRef.current;
+        const ratio = w > 0 ? clamp01(evt.nativeEvent.locationX / w) : clamp01(valueRef.current);
+        dragStartRatioRef.current = ratio;
+        dragRatioRef.current = ratio;
+        setDragging(true);
+        setDragRatio(ratio);
+      },
+      onPanResponderMove: (_evt, gestureState) => {
+        const w = widthRef.current;
+        if (!w) return;
+        const next = clamp01(dragStartRatioRef.current + gestureState.dx / w);
+        dragRatioRef.current = next;
+        setDragRatio(next);
+      },
+      onPanResponderRelease: () => {
+        setDragging(false);
+        setDragRatio(null);
+        onChangeRef.current(dragRatioRef.current);
+      },
+      onPanResponderTerminate: () => {
+        setDragging(false);
+        setDragRatio(null);
+        onChangeRef.current(dragRatioRef.current);
+      },
+    })
+  ).current;
+
   const handlePress = (evt: GestureResponderEvent) => {
-    onChange(computeRatio(evt));
+    if (Platform.OS === 'web') {
+      onChange(computeRatio(evt));
+    }
   };
 
   const active = hovered || dragging;
   const activeFill = active && accentOnHover ? COLORS.accent : fillColor;
+
+  const trackContent = (
+    <View pointerEvents="none" style={[styles.track, { height, backgroundColor: trackColor }]}>
+      <View
+        style={[
+          styles.fill,
+          {
+            width: `${displayRatio * 100}%`,
+            backgroundColor: activeFill,
+          },
+        ]}
+      />
+      {active && (
+        <View
+          style={[
+            styles.thumb,
+            {
+              left: `${displayRatio * 100}%`,
+            },
+          ]}
+        />
+      )}
+    </View>
+  );
+
+  if (Platform.OS !== 'web') {
+    return (
+      <View
+        ref={hitAreaRef}
+        onLayout={onLayout}
+        {...panResponder.panHandlers}
+        accessibilityRole="adjustable"
+        accessibilityLabel={accessibilityLabel}
+        style={[styles.hitArea, styles.hitAreaNative]}
+      >
+        {trackContent}
+      </View>
+    );
+  }
 
   return (
     <Pressable
@@ -174,46 +255,23 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
         setDragging(true);
         onChange(computeRatio(e));
       }}
-      onPressOut={() => setDragging(false)}
+      onPressOut={() => {
+        setDragging(false);
+      }}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
       accessibilityRole="adjustable"
       accessibilityLabel={accessibilityLabel}
-      {...(Platform.OS === 'web'
-        ? ({
-            tabIndex: 0,
-            role: 'slider',
-            'aria-valuemin': 0,
-            'aria-valuemax': 100,
-            'aria-valuenow': Math.round(clamped * 100),
-          } as object)
-        : null)}
-      style={[
-        styles.hitArea,
-        Platform.OS === 'web' ? ({ cursor: 'pointer', outlineStyle: 'none' } as object) : null,
-      ]}
+      {...({
+        tabIndex: 0,
+        role: 'slider',
+        'aria-valuemin': 0,
+        'aria-valuemax': 100,
+        'aria-valuenow': Math.round(displayRatio * 100),
+      } as object)}
+      style={[styles.hitArea, { cursor: 'pointer', outlineStyle: 'none' } as object]}
     >
-      <View style={[styles.track, { height, backgroundColor: trackColor }]}>
-        <View
-          style={[
-            styles.fill,
-            {
-              width: `${clamped * 100}%`,
-              backgroundColor: activeFill,
-            },
-          ]}
-        />
-        {active && (
-          <View
-            style={[
-              styles.thumb,
-              {
-                left: `${clamped * 100}%`,
-              },
-            ]}
-          />
-        )}
-      </View>
+      {trackContent}
     </Pressable>
   );
 };
@@ -223,6 +281,9 @@ const styles = StyleSheet.create({
     width: '100%',
     paddingVertical: 6,
     justifyContent: 'center',
+  },
+  hitAreaNative: {
+    paddingVertical: 12,
   },
   track: {
     width: '100%',

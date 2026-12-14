@@ -12,9 +12,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ isDesktop }) => 
   const { settings, updateSettings, preferredLanguages, reopenOnboarding, notify } = usePlayer();
 
   const qualityOptions: Array<{ key: AppSettings['audioQuality']; label: string; detail: string }> = [
+    { key: 'low', label: 'Low', detail: '48 kbps • Ultra saver' },
     { key: 'normal', label: 'Normal', detail: '96 kbps • Data saver' },
-    { key: 'high', label: 'High', detail: '320 kbps • Recommended' },
-    { key: 'lossless', label: 'Lossless', detail: '1411 kbps FLAC' },
+    { key: 'medium', label: 'Medium', detail: '128 kbps • Balanced' },
+    { key: 'high', label: 'High', detail: '256 kbps • Recommended' },
+    { key: 'lossless', label: 'Lossless', detail: 'Max available' },
+  ];
+
+  const formatOptions: Array<{ key: AppSettings['audioFormat']; label: string; detail: string }> = [
+    { key: 'auto', label: 'Auto', detail: 'Best available' },
+    { key: 'opus', label: 'Opus', detail: 'WebM • Efficient' },
+    { key: 'aac', label: 'AAC / M4A', detail: 'High compatibility' },
   ];
 
   const applySetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K], message: string) => {
@@ -33,7 +41,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ isDesktop }) => 
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Audio quality</Text>
         <Text style={styles.sectionSub}>
-          Choose streaming bitrate for Wi-Fi and desktop playback.
+          Choose streaming bitrate and preferred codec (Spotube-style).
         </Text>
         <View style={styles.segmentRow}>
           {qualityOptions.map((opt) => {
@@ -42,6 +50,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ isDesktop }) => 
               <Pressable
                 key={opt.key}
                 onPress={() => applySetting('audioQuality', opt.key, `Audio quality: ${opt.label}`)}
+                style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+              >
+                <Text style={[styles.segmentLabel, active && styles.segmentLabelActive]}>
+                  {opt.label}
+                </Text>
+                <Text style={styles.segmentDetail}>{opt.detail}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <Text style={[styles.sectionTitle, { marginTop: SPACING.sm }]}>Streaming format</Text>
+        <Text style={styles.sectionSub}>
+          Select preferred audio container & codec when extracting streams.
+        </Text>
+        <View style={styles.segmentRow}>
+          {formatOptions.map((opt) => {
+            const active = (settings.audioFormat || 'auto') === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                onPress={() => applySetting('audioFormat', opt.key, `Streaming format: ${opt.label}`)}
                 style={[styles.segmentBtn, active && styles.segmentBtnActive]}
               >
                 <Text style={[styles.segmentLabel, active && styles.segmentLabelActive]}>

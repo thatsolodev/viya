@@ -103,8 +103,12 @@ export interface JamSession {
   peersCount: number;
 }
 
+export type AudioQualityOption = 'low' | 'normal' | 'medium' | 'high' | 'lossless';
+export type AudioFormatOption = 'auto' | 'opus' | 'aac';
+
 export interface AppSettings {
-  audioQuality: 'normal' | 'high' | 'lossless';
+  audioQuality: AudioQualityOption;
+  audioFormat: AudioFormatOption;
   crossfadeSeconds: number;
   gaplessPlayback: boolean;
   normalizeVolume: boolean;
