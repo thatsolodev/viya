@@ -29,10 +29,12 @@ class StreamAudioPlayer {
   private nativeInitPromise: Promise<void> | null = null;
   private nativeLoadNonce = 0;
   private pendingNativePlay = false;
-  private suppressTrackChanged = false;
+  private trackArmed = false;
   private handledTrackEnd = false;
   private notifiedDurationForCurrent = false;
   private lastNativePlaying: boolean | null = null;
+  private lastTrackTime = 0;
+  private lastTrackDuration = 0;
   private lastMetadata: AudioMetadata | undefined = undefined;
   private currentUrl = '';
   private pendingResumeSec = 0;
@@ -49,26 +51,54 @@ class StreamAudioPlayer {
    * permission so media controls appear in the notification bar and lock screen.
    */
   public async ensureNativeAudioReady(): Promise<void> {
-    if (Platform.OS === 'web') return;
-    if (this.nativeInitPromise) return this.nativeInitPromise;
+    if (Platform.OS !== 'web') {
+      if (this.nativeInitPromise) return this.nativeInitPromise;
 
-    this.nativeInitPromise = (async () => {
-      try {
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          shouldPlayInBackground: true,
-          interruptionMode: 'doNotMix',
-        });
-      } catch {
-        // Ignore audio mode errors on unsupported simulators
+      this.nativeInitPromise = (async () => {
+        try {
+          await setAudioModeAsync({
+            playsInSilentMode: true,
+            shouldPlayInBackground: true,
+            interruptionMode: 'doNotMix',
+          });
+        } catch {
+          // Ignore audio mode errors on unsupported simulators
+        }
+
+        if (Platform.OS === 'android') {
+          void requestNotificationPermissionsAsync().catch(() => {});
+        }
+      })();
+
+      return this.nativeInitPromise;
+    }
+  }
+
+  private handleNativeBoundary(playlist: AudioPlaylist, currentIndex: number) {
+    if (!this.trackArmed || !this.currentUrl || this.handledTrackEnd) return;
+    if (currentIndex === 2) {
+      this.handledTrackEnd = true;
+      this.trackArmed = false;
+      this.pendingNativePlay = false;
+      this.lastNativePlaying = false;
+      playlist.pause();
+      const nearNaturalEnd =
+        this.lastTrackDuration > 2 && this.lastTrackTime >= this.lastTrackDuration - 1.75;
+      if (nearNaturalEnd) {
+        this.callbacks?.onEnded();
+      } else if (this.callbacks?.onNext) {
+        this.callbacks.onNext();
+      } else {
+        this.callbacks?.onEnded();
       }
-
-      if (Platform.OS === 'android') {
-        void requestNotificationPermissionsAsync().catch(() => {});
-      }
-    })();
-
-    return this.nativeInitPromise;
+    } else if (currentIndex === 0) {
+      this.handledTrackEnd = true;
+      this.trackArmed = false;
+      this.pendingNativePlay = false;
+      this.lastNativePlaying = false;
+      playlist.pause();
+      this.callbacks?.onPrevious?.();
+    }
   }
 
   private ensureNativePlaylist(sources: Array<{ uri: string; headers?: Record<string, string> }>): AudioPlaylist | null {
@@ -89,53 +119,33 @@ class StreamAudioPlayer {
     });
     playlist.volume = this.targetVolume;
     playlist.addListener('trackChanged', ({ currentIndex }) => {
-      if (this.suppressTrackChanged || !this.currentUrl || this.handledTrackEnd) return;
-      if (currentIndex === 2) {
-        this.handledTrackEnd = true;
-        this.pendingNativePlay = false;
-        this.lastNativePlaying = false;
-        playlist.pause();
-        if (this.callbacks?.onNext) {
-          this.callbacks.onNext();
-        } else {
-          this.callbacks?.onEnded();
-        }
-      } else if (currentIndex === 0) {
-        this.handledTrackEnd = true;
-        this.pendingNativePlay = false;
-        this.lastNativePlaying = false;
-        playlist.pause();
-        this.callbacks?.onPrevious?.();
-      }
+      this.handleNativeBoundary(playlist, currentIndex);
     });
     playlist.addListener('playlistStatusUpdate', (status) => {
-      if (status.currentIndex === 2 && !this.suppressTrackChanged && !this.handledTrackEnd && this.currentUrl) {
-        this.handledTrackEnd = true;
-        this.pendingNativePlay = false;
-        this.lastNativePlaying = false;
-        playlist.pause();
-        if (this.callbacks?.onNext) {
-          this.callbacks.onNext();
-        } else {
-          this.callbacks?.onEnded();
-        }
+      if (status.currentIndex === 2 || status.currentIndex === 0) {
+        this.handleNativeBoundary(playlist, status.currentIndex);
         return;
       }
-      if (status.currentIndex !== 1) return;
-      if (this.suppressTrackChanged) {
-        this.suppressTrackChanged = false;
+      if (status.currentIndex !== 1 || !this.currentUrl) return;
+
+      if (!this.trackArmed && status.isLoaded && !status.didJustFinish) {
+        this.trackArmed = true;
       }
+
       const rawErr = (status as { error?: string | { message?: string } }).error;
       const statusErr = typeof rawErr === 'string' ? rawErr : rawErr?.message;
       if (statusErr) {
         this.pendingNativePlay = false;
+        this.trackArmed = false;
         this.callbacks?.onError(statusErr);
         return;
       }
       if (Number.isFinite(status.currentTime)) {
+        this.lastTrackTime = status.currentTime;
         this.callbacks?.onTimeUpdate(status.currentTime);
       }
       if (Number.isFinite(status.duration) && status.duration > 0) {
+        this.lastTrackDuration = status.duration;
         this.callbacks?.onDuration(Math.round(status.duration));
         if (status.isLoaded && !this.notifiedDurationForCurrent) {
           this.notifiedDurationForCurrent = true;
@@ -152,6 +162,7 @@ class StreamAudioPlayer {
       }
       if (status.didJustFinish && !this.handledTrackEnd) {
         this.handledTrackEnd = true;
+        this.trackArmed = false;
         this.pendingNativePlay = false;
         this.lastNativePlaying = false;
         this.callbacks?.onEnded();
@@ -223,16 +234,19 @@ class StreamAudioPlayer {
       });
       el.addEventListener('timeupdate', () => {
         if (this.audio && this.pendingResumeSec <= 0 && Number.isFinite(this.audio.currentTime)) {
+          this.lastTrackTime = this.audio.currentTime;
           this.callbacks?.onTimeUpdate(Math.floor(this.audio.currentTime));
         }
       });
       el.addEventListener('durationchange', () => {
         if (this.audio && Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
+          this.lastTrackDuration = this.audio.duration;
           this.callbacks?.onDuration(Math.round(this.audio.duration));
         }
       });
       el.addEventListener('ended', () => {
-        if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI) {
+        if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI && !this.handledTrackEnd) {
+          this.handledTrackEnd = true;
           this.callbacks?.onEnded();
         }
       });
@@ -265,10 +279,12 @@ class StreamAudioPlayer {
           this.currentUrl = url;
           this.lastNativePlaying = null;
           this.handledTrackEnd = false;
+          this.trackArmed = false;
+          this.lastTrackTime = 0;
+          this.lastTrackDuration = 0;
           this.notifiedDurationForCurrent = false;
           const resolvedHeaders =
             headers || (url.includes('googlevideo.com') ? { 'User-Agent': IOS_YT_USER_AGENT } : undefined);
-          this.suppressTrackChanged = true;
           playlist = this.ensureNativePlaylist([
             { uri: SILENT_WAV_DATA_URI },
             resolvedHeaders ? { uri: url, headers: resolvedHeaders } : { uri: url },
@@ -276,12 +292,12 @@ class StreamAudioPlayer {
           ]);
           if (!playlist) return;
           playlist.skipTo(1);
-          setTimeout(() => {
-            if (this.nativeLoadNonce === nonce) {
-              this.suppressTrackChanged = false;
-            }
-          }, 400);
           if (startSeconds > 0) {
+            void playlist.seekTo(startSeconds);
+          }
+        } else {
+          this.handledTrackEnd = false;
+          if (startSeconds >= 0) {
             void playlist.seekTo(startSeconds);
           }
         }
@@ -302,18 +318,52 @@ class StreamAudioPlayer {
     const el = this.ensureAudio();
     if (!el) return false;
 
+    this.handledTrackEnd = false;
     this.pendingResumeSec = startSeconds > 0 ? startSeconds : 0;
     if (this.currentUrl !== url) {
       this.currentUrl = url;
+      this.lastTrackTime = 0;
+      this.lastTrackDuration = 0;
       el.src = url;
       el.load();
-    } else if (startSeconds > 0) {
+    } else if (startSeconds >= 0) {
       this.pendingResumeSec = 0;
       el.currentTime = startSeconds;
     }
     el.volume = this.targetVolume;
     el.play().catch(() => {});
     return true;
+  }
+
+  public restart(metadata?: AudioMetadata) {
+    if (metadata) {
+      this.lastMetadata = metadata;
+    }
+    this.handledTrackEnd = false;
+    this.lastTrackTime = 0;
+
+    if (Platform.OS !== 'web') {
+      if (!this.nativePlaylist || !this.currentUrl) return;
+      this.trackArmed = false;
+      this.nativePlaylist.skipTo(1);
+      void this.nativePlaylist.seekTo(0);
+      if (this.lastMetadata) {
+        this.nativePlaylist.setActiveForLockScreen(true, this.lastMetadata, {
+          showNextTrack: true,
+          showPreviousTrack: true,
+          showSeekBackward: false,
+          showSeekForward: false,
+          isLiveStream: false,
+        });
+      }
+      this.pendingNativePlay = true;
+      this.nativePlaylist.play();
+      return;
+    }
+
+    if (!this.audio || !this.currentUrl) return;
+    this.audio.currentTime = 0;
+    this.audio.play().catch(() => {});
   }
 
   public updateMetadata(metadata: AudioMetadata) {
@@ -326,6 +376,7 @@ class StreamAudioPlayer {
   public play() {
     if (Platform.OS !== 'web') {
       if (!this.nativePlaylist || !this.currentUrl) return;
+      this.handledTrackEnd = false;
       if (this.lastMetadata) {
         this.nativePlaylist.setActiveForLockScreen(true, this.lastMetadata, {
           showNextTrack: true,
@@ -340,6 +391,7 @@ class StreamAudioPlayer {
       return;
     }
     if (!this.audio || !this.currentUrl) return;
+    this.handledTrackEnd = false;
     this.audio.play().catch(() => {});
   }
 
@@ -359,6 +411,9 @@ class StreamAudioPlayer {
 
   public seek(seconds: number) {
     if (!Number.isFinite(seconds) || seconds < 0) return;
+    if (seconds < this.lastTrackDuration - 1 || seconds === 0) {
+      this.handledTrackEnd = false;
+    }
     if (Platform.OS !== 'web') {
       if (this.nativePlaylist && this.currentUrl) {
         void this.nativePlaylist.seekTo(seconds);
@@ -388,8 +443,12 @@ class StreamAudioPlayer {
    */
   public stopForTransition() {
     this.currentUrl = '';
+    this.trackArmed = false;
+    this.handledTrackEnd = false;
     this.lastNativePlaying = null;
     this.pendingNativePlay = false;
+    this.lastTrackTime = 0;
+    this.lastTrackDuration = 0;
     if (Platform.OS !== 'web') {
       this.nativeLoadNonce += 1;
       if (this.nativePlaylist) {
@@ -408,8 +467,12 @@ class StreamAudioPlayer {
 
   public clear() {
     this.currentUrl = '';
+    this.trackArmed = false;
+    this.handledTrackEnd = false;
     this.lastNativePlaying = null;
     this.pendingNativePlay = false;
+    this.lastTrackTime = 0;
+    this.lastTrackDuration = 0;
     if (Platform.OS !== 'web') {
       this.nativeLoadNonce += 1;
       if (this.nativePlaylist) {

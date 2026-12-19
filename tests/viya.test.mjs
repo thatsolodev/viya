@@ -214,7 +214,7 @@ test('9. Playback persistence round-trip preserves queue and settings', async ()
   });
   const loaded = await loadPlaybackState();
   assert.ok(loaded);
-  assert.equal(loaded.queue[0].id, 'b');
+  assert.equal(loaded.queue[loaded.currentIndex].id, 'b');
   assert.equal(loaded.positionSec, 55);
   assert.equal(loaded.shuffle, true);
 });

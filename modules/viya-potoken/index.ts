@@ -31,12 +31,50 @@ interface ViyaPoTokenNativeModule {
     userAgent: string
   ): Promise<string>;
   extractNewPipeStreams(videoId: string): Promise<NewPipeAudioStream[]>;
+  getCachedTrackUrl(cacheKey: string): Promise<string | null>;
+  cacheTrackAudio(
+    cacheKey: string,
+    url: string,
+    headers: Record<string, string>
+  ): Promise<string | null>;
+  clearAudioCache(): Promise<boolean>;
 }
 
 const nativeModule =
   Platform.OS === 'android'
     ? requireOptionalNativeModule<ViyaPoTokenNativeModule>('ViyaPoToken')
     : null;
+
+export async function getCachedTrackUrl(cacheKey: string): Promise<string | null> {
+  if (!nativeModule?.getCachedTrackUrl || !cacheKey) return null;
+  try {
+    return await nativeModule.getCachedTrackUrl(cacheKey);
+  } catch {
+    return null;
+  }
+}
+
+export async function cacheTrackAudio(
+  cacheKey: string,
+  url: string,
+  headers: Record<string, string> = {}
+): Promise<string | null> {
+  if (!nativeModule?.cacheTrackAudio || !cacheKey || !url) return null;
+  try {
+    return await nativeModule.cacheTrackAudio(cacheKey, url, headers);
+  } catch {
+    return null;
+  }
+}
+
+export async function clearNativeAudioCache(): Promise<boolean> {
+  if (!nativeModule?.clearAudioCache) return false;
+  try {
+    return await nativeModule.clearAudioCache();
+  } catch {
+    return false;
+  }
+}
 
 export async function mintPoToken(
   videoId: string,

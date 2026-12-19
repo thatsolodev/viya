@@ -17,7 +17,6 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
     radioSeed,
     stopRadio,
     playTrack,
-    removeFromQueue,
     clearUpNext,
     loadMoreQueue,
     isLoadingMoreQueue,
@@ -96,17 +95,11 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
             <TrackRow
               track={track}
               index={index + 1}
+              queueOffset={index}
               showAlbum={isDesktop}
               onPlay={() => playTrack(track, queue, { keepRadio: Boolean(radioSeed) })}
             />
           </View>
-          <Pressable
-            onPress={() => removeFromQueue(track.id)}
-            style={styles.removeBtn}
-            accessibilityLabel={`Remove ${track.title} from queue`}
-          >
-            <Ionicons name="close" size={16} color={COLORS.textSecondary} />
-          </Pressable>
         </View>
       )}
       ListEmptyComponent={

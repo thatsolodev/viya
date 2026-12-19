@@ -236,6 +236,11 @@ class YtIframeFallbackPlayer {
     }
   }
 
+  public restart() {
+    this.seek(0);
+    this.play();
+  }
+
   public setVolume(volume01: number) {
     this.targetVolume = Math.round(Math.max(0, Math.min(1, volume01)) * 100);
     if (this.player && this.ready) {

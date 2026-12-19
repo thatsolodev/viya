@@ -6,7 +6,7 @@
     maven="expo.modules.viyapotoken:viya-potoken:1.0.0"
     agpVersion="9.2.1"
     buildFolder="build"
-    bootClassPath="C:\AndroidSdk\platforms\android-37.0\android.jar;C:\AndroidSdk\build-tools\36.0.0\core-lambda-stubs.jar"
+    bootClassPath="C:\Users\Vishal Tyagi\AppData\Local\Android\Sdk\platforms\android-37.0\android.jar;C:\Users\Vishal Tyagi\AppData\Local\Android\Sdk\build-tools\36.0.0\core-lambda-stubs.jar"
     javaSourceLevel="17"
     compileTarget="android-37.0"
     neverShrinking="true"

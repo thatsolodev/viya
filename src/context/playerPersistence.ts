@@ -32,11 +32,14 @@ export function savePlaybackState(state: {
   repeatMode: RepeatMode;
   volume: number;
 }): void {
-  const slicedQueue = state.queue.slice(state.currentIndex, state.currentIndex + 40);
+  const safeIndex = Math.max(0, Math.min(state.currentIndex, Math.max(0, state.queue.length - 1)));
+  const start = Math.max(0, safeIndex - 10);
+  const slicedQueue = state.queue.slice(start, start + 40);
+  const relativeIndex = Math.max(0, Math.min(safeIndex - start, Math.max(0, slicedQueue.length - 1)));
   writePersisted(STORAGE_KEYS.PLAYBACK, {
     queue: slicedQueue,
-    currentIndex: 0,
-    positionSec: state.positionSec,
+    currentIndex: relativeIndex,
+    positionSec: Math.max(0, Math.floor(state.positionSec)),
     shuffle: state.shuffle,
     repeatMode: state.repeatMode,
     volume: state.volume,

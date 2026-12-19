@@ -60,7 +60,25 @@ class ViyaPoTokenModule : Module() {
         }
 
         AsyncFunction("registerStreamProxy") { url: String, headers: Map<String, String> ->
+            appContext.reactContext?.cacheDir?.let { ViyaStreamProxy.initCacheDir(it) }
             ViyaStreamProxy.register(url, headers)
+        }
+
+        AsyncFunction("getCachedTrackUrl") { cacheKey: String ->
+            appContext.reactContext?.cacheDir?.let { ViyaStreamProxy.initCacheDir(it) }
+            ViyaStreamProxy.getCachedUrl(cacheKey)
+        }
+
+        AsyncFunction("cacheTrackAudio") Coroutine { cacheKey: String, url: String, headers: Map<String, String> ->
+            appContext.reactContext?.cacheDir?.let { ViyaStreamProxy.initCacheDir(it) }
+            withContext(Dispatchers.IO) {
+                ViyaStreamProxy.cacheAudio(cacheKey, url, headers)
+            }
+        }
+
+        AsyncFunction("clearAudioCache") {
+            appContext.reactContext?.cacheDir?.let { ViyaStreamProxy.initCacheDir(it) }
+            ViyaStreamProxy.clearCache()
         }
 
         AsyncFunction("registerSabrProxy") {

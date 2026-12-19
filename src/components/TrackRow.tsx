@@ -10,6 +10,7 @@ import { Artwork } from './Artwork';
 interface TrackRowProps {
   track: Track;
   index: number;
+  queueOffset?: number;
   showIndex?: boolean;
   showArtwork?: boolean;
   showAlbum?: boolean;
@@ -21,6 +22,7 @@ interface TrackRowProps {
 export const TrackRow: React.FC<TrackRowProps> = ({
   track,
   index,
+  queueOffset,
   showIndex = true,
   showArtwork = true,
   showAlbum = true,
@@ -35,9 +37,11 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     togglePlayPause,
     isTrackLiked,
     toggleLikeTrack,
+    playNext,
     addToQueue,
     radioSeed,
     toggleSongRadio,
+    setMenuTrack,
     navigate,
     settings,
   } = usePlayer();
@@ -58,6 +62,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   return (
     <Pressable
       onPress={handleRowPress}
+      onLongPress={() => setMenuTrack({ track, queueOffset })}
+      delayLongPress={260}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
       style={({ pressed }) => [
@@ -181,6 +187,16 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 size={ICON_SIZES.sm}
                 color={radioSeed?.id === track.id ? COLORS.accent : COLORS.textSecondary}
               />
+            </Pressable>
+            <Pressable
+              onPress={(e) => {
+                e.stopPropagation();
+                playNext(track);
+              }}
+              style={styles.iconBtn}
+              accessibilityLabel="Play next"
+            >
+              <Ionicons name="return-down-forward-outline" size={ICON_SIZES.sm} color={COLORS.textSecondary} />
             </Pressable>
             <Pressable
               onPress={(e) => {

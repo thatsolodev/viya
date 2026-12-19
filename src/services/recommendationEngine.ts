@@ -1,5 +1,6 @@
 import type { Album, Artist, ArtistOverview, ListeningRecord, Playlist, Track } from '../types/music';
 import { fetchSpotifyArtistOverview, searchSpotify } from './spotifyService';
+import { deduplicateTracksByIdentity, rankAndDiversifyRadioTracks } from './songIdentity';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_FACTOR = 3;
@@ -530,9 +531,17 @@ async function fetchSpotifyRadioFallbackTracks(seedTrack: Track): Promise<Track[
   return seededShuffle(searchedTracks, Date.now());
 }
 
+export interface SongRadioContext {
+  listeningHistory?: ListeningRecord[];
+  likedTrackIds?: string[];
+  skippedTrackIds?: string[];
+  recentlyPlayedIds?: string[];
+}
+
 export async function buildMeldSongRadioQueue(
   seedTrack: Track,
-  fallbackPool: Track[]
+  fallbackPool: Track[],
+  context?: SongRadioContext
 ): Promise<{ queue: Track[]; discoveredArtists: Artist[] }> {
   const primaryArtistName = seedTrack.artistName.split(',')[0].trim() || seedTrack.artistName;
   let seedArtist: Artist = {
@@ -562,26 +571,17 @@ export async function buildMeldSongRadioQueue(
 
   if (!seedOverview) {
     const searchedTracks = await fetchSpotifyRadioFallbackTracks(seedTrack);
-    const combinedIds = new Set(searchedTracks.map((t) => t.id));
-    const seedNormTitle = normalizeTitleForDedup(seedTrack.title);
-    const sameArtist = fallbackPool.filter(
-      (t) =>
-        t.id !== seedTrack.id &&
-        t.artistId === seedTrack.artistId &&
-        !combinedIds.has(t.id) &&
-        normalizeTitleForDedup(t.title) !== seedNormTitle
-    );
-    const others = fallbackPool
-      .filter(
-        (t) =>
-          t.id !== seedTrack.id &&
-          t.artistId !== seedTrack.artistId &&
-          !combinedIds.has(t.id) &&
-          normalizeTitleForDedup(t.title) !== seedNormTitle
-      )
-      .sort(() => Math.random() - 0.5);
+    const ranked = rankAndDiversifyRadioTracks({
+      seedTrack,
+      candidates: [...searchedTracks, ...fallbackPool],
+      listeningHistory: context?.listeningHistory,
+      likedTrackIds: context?.likedTrackIds,
+      skippedTrackIds: context?.skippedTrackIds,
+      recentlyPlayedIds: context?.recentlyPlayedIds,
+      rngSeed: Date.now(),
+    });
     return {
-      queue: [seedTrack, ...searchedTracks, ...sameArtist, ...others],
+      queue: [seedTrack, ...ranked].slice(0, 40),
       discoveredArtists: [],
     };
   }
@@ -598,33 +598,25 @@ export async function buildMeldSongRadioQueue(
     }
   }
 
-  // Interleave seed artist's top tracks with related artists' top tracks
   const seedTop = seedOverview.topTracks.filter((t) => t.id !== seedTrack.id).slice(0, 5);
-  const shuffledRelated = seededShuffle(relatedTracks, Date.now());
-  const interleaved: Track[] = [];
-  const maxLen = Math.max(seedTop.length, shuffledRelated.length);
-  for (let i = 0; i < maxLen; i += 1) {
-    if (i < shuffledRelated.length) interleaved.push(shuffledRelated[i]);
-    if (i < seedTop.length && i % 2 === 0) interleaved.push(seedTop[i]);
-  }
-  for (let i = 0; i < seedTop.length; i += 1) {
-    if (i % 2 !== 0) interleaved.push(seedTop[i]);
-  }
-
+  const baseCandidates = deduplicateTracksByIdentity([...relatedTracks, ...seedTop], seedTrack);
   const extraSearchTracks =
-    interleaved.length < 5 ? await fetchSpotifyRadioFallbackTracks(seedTrack) : [];
+    baseCandidates.length < 8 ? await fetchSpotifyRadioFallbackTracks(seedTrack) : [];
 
-  const seen = new Set<string>([seedTrack.id]);
-  const radioQueue: Track[] = [seedTrack];
-  for (const t of [...interleaved, ...extraSearchTracks, ...fallbackPool]) {
-    if (!seen.has(t.id)) {
-      seen.add(t.id);
-      radioQueue.push(t);
-    }
-  }
+  const relatedArtistIds = new Set(relatedToFetch.map((a) => a.id));
+  const ranked = rankAndDiversifyRadioTracks({
+    seedTrack,
+    candidates: [...baseCandidates, ...extraSearchTracks, ...fallbackPool],
+    relatedArtistIds,
+    listeningHistory: context?.listeningHistory,
+    likedTrackIds: context?.likedTrackIds,
+    skippedTrackIds: context?.skippedTrackIds,
+    recentlyPlayedIds: context?.recentlyPlayedIds,
+    rngSeed: Date.now(),
+  });
 
   return {
-    queue: radioQueue.slice(0, 40),
+    queue: [seedTrack, ...ranked].slice(0, 40),
     discoveredArtists: relatedToFetch,
   };
 }

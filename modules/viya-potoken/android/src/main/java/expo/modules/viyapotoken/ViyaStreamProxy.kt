@@ -5,10 +5,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -18,6 +21,11 @@ internal object ViyaStreamProxy {
     private const val TAG = "ViyaStreamProxy"
     private const val INITIAL_CHUNK_BYTES = 65_536L
     private const val STREAM_CHUNK_BYTES = 524_288L
+    private const val MAX_DISK_CACHE_BYTES = 150L * 1024L * 1024L
+
+    @Volatile
+    private var audioCacheDir: File? = null
+    private val inFlightDownloads = ConcurrentHashMap<String, Boolean>()
 
     private data class StreamEntry(
         val url: String,
@@ -78,6 +86,105 @@ internal object ViyaStreamProxy {
         return "http://127.0.0.1:$activePort/stream?id=$id"
     }
 
+    fun initCacheDir(baseCacheDir: File) {
+        val dir = File(baseCacheDir, "viya_audio_cache")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        audioCacheDir = dir
+    }
+
+    private fun hashKey(cacheKey: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(cacheKey.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    fun getCachedUrl(cacheKey: String): String? {
+        val dir = audioCacheDir ?: return null
+        val keyHash = hashKey(cacheKey)
+        val file = File(dir, "$keyHash.audio")
+        if (!file.exists() || file.length() <= 0L) return null
+        file.setLastModified(System.currentTimeMillis())
+        val activePort = ensureStarted()
+        return "http://127.0.0.1:$activePort/cached?key=$keyHash"
+    }
+
+    fun cacheAudio(cacheKey: String, url: String, headers: Map<String, String>): String? {
+        val dir = audioCacheDir ?: return null
+        val keyHash = hashKey(cacheKey)
+        val targetFile = File(dir, "$keyHash.audio")
+        if (targetFile.exists() && targetFile.length() > 0L) {
+            targetFile.setLastModified(System.currentTimeMillis())
+            val activePort = ensureStarted()
+            return "http://127.0.0.1:$activePort/cached?key=$keyHash"
+        }
+        if (inFlightDownloads.putIfAbsent(keyHash, true) != null) {
+            return null
+        }
+        val tmpFile = File(dir, "$keyHash.tmp")
+        return try {
+            val builder = Request.Builder()
+                .url(url)
+                .header("Accept", "*/*")
+                .header("Accept-Encoding", "identity")
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            httpClient.newCall(builder.build()).execute().use { res ->
+                if (!res.isSuccessful) return null
+                val body = res.body ?: return null
+                val mime = res.header("Content-Type") ?: "audio/mp4"
+                body.byteStream().use { input ->
+                    tmpFile.outputStream().use { out ->
+                        input.copyTo(out, 32_768)
+                    }
+                }
+                if (tmpFile.length() <= 0L) {
+                    tmpFile.delete()
+                    return null
+                }
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                File(dir, "$keyHash.mime").writeText(mime)
+                evictCacheIfNeeded(dir)
+                val activePort = ensureStarted()
+                "http://127.0.0.1:$activePort/cached?key=$keyHash"
+            }
+        } catch (_: Throwable) {
+            tmpFile.delete()
+            null
+        } finally {
+            inFlightDownloads.remove(keyHash)
+        }
+    }
+
+    fun clearCache(): Boolean {
+        val dir = audioCacheDir ?: return true
+        return try {
+            dir.listFiles()?.forEach { it.delete() }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun evictCacheIfNeeded(dir: File) {
+        val files = dir.listFiles()?.filter { it.name.endsWith(".audio") }?.toMutableList() ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_DISK_CACHE_BYTES) return
+        files.sortBy { it.lastModified() }
+        for (f in files) {
+            if (total <= MAX_DISK_CACHE_BYTES * 8 / 10) break
+            val len = f.length()
+            val mimeFile = File(dir, f.name.removeSuffix(".audio") + ".mime")
+            if (f.delete()) {
+                mimeFile.delete()
+                total -= len
+            }
+        }
+    }
+
     fun registerSabr(entry: SabrStreamProxy.SabrEntry): String {
         val activePort = ensureStarted()
         if (sabrEntries.size > 64) {
@@ -110,6 +217,11 @@ internal object ViyaStreamProxy {
                 }
 
                 val id = target.substringAfter("id=", "").substringBefore("&")
+                if (target.startsWith("/cached")) {
+                    val keyHash = target.substringAfter("key=", "").substringBefore("&")
+                    serveCachedFile(keyHash, requestedRange, method, output)
+                    return
+                }
                 if (target.startsWith("/sabr")) {
                     val sabrEntry = sabrEntries[id]
                     if (sabrEntry == null) {
@@ -251,6 +363,64 @@ internal object ViyaStreamProxy {
                 return sb.toString()
             }
             sb.append(b.toChar())
+        }
+    }
+
+    private fun serveCachedFile(
+        keyHash: String,
+        requestedRange: String?,
+        method: String,
+        output: BufferedOutputStream
+    ) {
+        val dir = audioCacheDir
+        val file = if (dir != null && keyHash.matches(Regex("[a-f0-9]{16,64}"))) {
+            File(dir, "$keyHash.audio")
+        } else {
+            null
+        }
+        if (file == null || !file.exists() || file.length() <= 0L) {
+            sendError(output, 404, "Not Found")
+            return
+        }
+        val totalLen = file.length()
+        val mimeFile = File(dir, "$keyHash.mime")
+        val contentType = if (mimeFile.exists()) mimeFile.readText().trim().ifEmpty { "audio/mp4" } else "audio/mp4"
+        val parsedRange = requestedRange?.let { rangeHeaderPattern.find(it) }
+        val start = parsedRange?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val rawEnd = parsedRange?.groupValues?.get(2)?.takeIf { it.isNotEmpty() }?.toLongOrNull()
+        val end = minOf(totalLen - 1L, rawEnd ?: (totalLen - 1L))
+        if (start < 0L || start > end || start >= totalLen) {
+            sendError(output, 416, "Range Not Satisfiable")
+            return
+        }
+        val contentLength = end - start + 1L
+        val isPartial = parsedRange != null
+        val statusLine = if (isPartial) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
+        val headersBlock = buildString {
+            append("$statusLine\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("Content-Length: $contentLength\r\n")
+            if (isPartial) {
+                append("Content-Range: bytes $start-$end/$totalLen\r\n")
+            }
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headersBlock.toByteArray(Charsets.US_ASCII))
+        output.flush()
+        if (method == "HEAD") return
+
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(start)
+            val buf = ByteArray(32_768)
+            var remaining = contentLength
+            while (remaining > 0L) {
+                val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (read <= 0) break
+                output.write(buf, 0, read)
+                remaining -= read.toLong()
+            }
+            output.flush()
         }
     }
 

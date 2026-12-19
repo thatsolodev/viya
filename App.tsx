@@ -12,6 +12,7 @@ import { JamModal } from './src/components/JamModal';
 import { ImportPlaylistModal } from './src/components/ImportPlaylistModal';
 import { OnboardingModal } from './src/components/OnboardingModal';
 import { PlaylistPickerModal } from './src/components/PlaylistPickerModal';
+import { TrackMenuModal } from './src/components/TrackMenuModal';
 import { UpdateModal } from './src/components/UpdateModal';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { SearchScreen } from './src/screens/SearchScreen';
@@ -312,6 +313,7 @@ const AppShell: React.FC = () => {
       <ImportPlaylistModal />
       <OnboardingModal />
       <PlaylistPickerModal />
+      <TrackMenuModal />
       <UpdateModal />
 
       {notice && (

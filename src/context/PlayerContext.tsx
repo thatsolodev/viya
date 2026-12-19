@@ -2,7 +2,21 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, Platform } from 'react-native';
 import { LIKED_PLAYLIST_TEMPLATE } from '../data/catalog';
 import { readPersisted, readWebSync, removePersisted, writePersisted } from '../utils/storage';
-import { computeNextQueueState, shuffleQueueTail } from './queueUtils';
+import {
+  RadioQueueSnapshot,
+  appendTrackToQueue,
+  clearUpcomingQueue,
+  computeNextQueueState,
+  computePrevTransition,
+  createRadioSnapshot,
+  insertTrackNext,
+  mergeRadioRecommendations,
+  removeTrackAtOrById,
+  removeUpcomingAtOffset,
+  reorderUpcomingQueue,
+  shuffleQueueTail,
+} from './queueUtils';
+import { deduplicateTracksByIdentity, rankAndDiversifyRadioTracks } from '../services/songIdentity';
 import { savePlaybackState } from './playerPersistence';
 import { SmartPlaylist, buildSmartPlaylists } from '../services/smartPlaylistService';
 import { ViyaWrappedStats, computeViyaWrapped } from '../services/wrappedService';
@@ -17,6 +31,7 @@ import {
   resolveTrackToYouTube,
 } from '../services/youtubeMusicService';
 import { fetchSaavnStreamForTrack } from '../services/saavnService';
+import { getCachedTrackStream, rememberTrackStream } from '../services/audioCacheService';
 import {
   JamMessage,
   JamReplayGuard,
@@ -126,6 +141,8 @@ interface PlayerContextValue {
   createAiPlaylist: (title: string, tracks: Track[]) => Playlist;
   notice: string | null;
   notify: (message: string) => void;
+  menuTrack: { track: Track; queueOffset?: number } | null;
+  setMenuTrack: (entry: { track: Track; queueOffset?: number } | null) => void;
 
   // Playback actions
   playTrack: (track: Track, collectionTracks?: Track[], options?: { keepRadio?: boolean }) => void;
@@ -138,8 +155,11 @@ interface PlayerContextValue {
   toggleMute: () => void;
   toggleShuffle: () => void;
   cycleRepeatMode: () => void;
+  playNext: (track: Track) => void;
   addToQueue: (track: Track) => void;
   removeFromQueue: (trackId: string) => void;
+  removeQueueItemAt: (upcomingOffset: number) => void;
+  reorderQueue: (fromOffset: number, toOffset: number) => void;
   clearUpNext: () => void;
   loadMoreQueue: () => Promise<void>;
   isLoadingMoreQueue: boolean;
@@ -327,8 +347,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [stopAfterCurrent]);
   const [skippedTrackIds, setSkippedTrackIds] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [menuTrack, setMenuTrack] = useState<{ track: Track; queueOffset?: number } | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const positionSecRef = useRef(0);
+  const radioSeedRef = useRef<string | null>(null);
+  const radioSnapshotRef = useRef<RadioQueueSnapshot | null>(null);
+  const radioRequestTokenRef = useRef(0);
+  const manualRadioEditsRef = useRef(0);
 
   const notify = useCallback((message: string) => {
     setNotice(message);
@@ -554,7 +579,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           positionSecRef.current = nativePlayback.positionSec;
         }
         if (typeof nativePlayback.shuffle === 'boolean') setShuffle(nativePlayback.shuffle);
-        if (nativePlayback.repeatMode) setRepeatMode(nativePlayback.repeatMode);
+        if (nativePlayback.repeatMode) {
+          setRepeatMode(nativePlayback.repeatMode === 'one' ? 'off' : nativePlayback.repeatMode);
+        }
         if (typeof nativePlayback.volume === 'number') setVolumeState(nativePlayback.volume);
       }
       setOnboardingReady(true);
@@ -821,7 +848,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     catalogArtists.length,
   ]);
 
-  const nextTrackRef = useRef<() => void>(() => {});
+  const nextTrackRef = useRef<(options?: { reason?: 'ended' | 'manual' }) => void>(() => {});
   const prevTrackRef = useRef<() => void>(() => {});
   const activeYoutubeIdRef = useRef<string | null>(null);
   const fallbackStreamsRef = useRef<ResolvedAudioCandidate[]>([]);
@@ -838,18 +865,29 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     headers?: Record<string, string>;
     fallbacks: ResolvedAudioCandidate[];
     match: TrackMatchRecord | null;
+    cachedAt: number;
   }>>(new Map());
   const consecutiveErrorSkipsRef = useRef(0);
+  const lastEndedAtRef = useRef(0);
+  const prewarmGenRef = useRef(0);
+  const queueRef = useRef<Track[]>(queue);
+  const currentIndexRef = useRef<number>(currentIndex);
+  const repeatModeRef = useRef<RepeatMode>(repeatMode);
+  const settingsRef = useRef<AppSettings>(settings);
   const effectiveVolumeRef = useRef(effectiveVolume);
   const isPlayingRef = useRef(isPlaying);
   const shuffleRef = useRef(shuffle);
   useEffect(() => {
     currentTrackRef.current = currentTrack;
     positionSecRef.current = positionSec;
+    queueRef.current = queue;
+    currentIndexRef.current = currentIndex;
+    repeatModeRef.current = repeatMode;
+    settingsRef.current = settings;
     effectiveVolumeRef.current = effectiveVolume;
     isPlayingRef.current = isPlaying;
     shuffleRef.current = shuffle;
-  }, [currentTrack, positionSec, effectiveVolume, isPlaying, shuffle]);
+  }, [currentTrack, positionSec, queue, currentIndex, repeatMode, settings, effectiveVolume, isPlaying, shuffle]);
   const [jamClientId] = useState(() => `viya-${Math.random().toString(36).slice(2, 10)}`);
   const jamClientIdRef = useRef(jamClientId);
   const jamPeersRef = useRef<Set<string>>(new Set());
@@ -881,22 +919,29 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         setResolvedDurationSec(dur);
       },
       onEnded: () => {
+        const now = Date.now();
+        if (now - lastEndedAtRef.current < 800) return;
+        lastEndedAtRef.current = now;
         if (stopAfterCurrentRef.current) {
           stopAfterCurrentRef.current = false;
           setStopAfterCurrent(false);
           setIsPlaying(false);
+          streamPlayer.pause();
+          ytIframePlayer.pause();
           return;
         }
-        nextTrackRef.current();
+        nextTrackRef.current({ reason: 'ended' });
       },
       onNext: () => {
         if (stopAfterCurrentRef.current) {
           stopAfterCurrentRef.current = false;
           setStopAfterCurrent(false);
           setIsPlaying(false);
+          streamPlayer.pause();
+          ytIframePlayer.pause();
           return;
         }
-        nextTrackRef.current();
+        nextTrackRef.current({ reason: 'manual' });
       },
       onPrevious: () => {
         prevTrackRef.current();
@@ -942,8 +987,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
                 activeYoutubeIdRef.current = match.youtubeId;
                 const ytCandidates = await fetchYouTubeAudioCandidates(
                   match.youtubeId,
-                  settings.audioQuality,
-                  settings.audioFormat || 'auto'
+                  settingsRef.current.audioQuality,
+                  settingsRef.current.audioFormat || 'auto'
                 );
                 if (currentTrackRef.current.id !== trackSnap.id) return;
                 const first = ytCandidates[0];
@@ -1007,16 +1052,37 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     ytIframePlayer.setCallbacks({
       onTimeUpdate: (sec) => {
         if (sec === 0 && positionSecRef.current > 2) return;
+        if (sec > 1) {
+          consecutiveErrorSkipsRef.current = 0;
+        }
         setPositionSec(sec);
       },
       onDuration: (dur) => {
         setResolvedDurationSec(dur);
       },
       onEnded: () => {
-        nextTrackRef.current();
+        const now = Date.now();
+        if (now - lastEndedAtRef.current < 800) return;
+        lastEndedAtRef.current = now;
+        if (stopAfterCurrentRef.current) {
+          stopAfterCurrentRef.current = false;
+          setStopAfterCurrent(false);
+          setIsPlaying(false);
+          ytIframePlayer.pause();
+          return;
+        }
+        nextTrackRef.current({ reason: 'ended' });
       },
       onError: () => {
         setStreamActive(false);
+        if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
+          consecutiveErrorSkipsRef.current += 1;
+          notify('Skipping unavailable track…');
+          nextTrackRef.current({ reason: 'ended' });
+        } else {
+          setIsPlaying(false);
+          notify('Audio stream unavailable on this track');
+        }
       },
     });
   }, []);
@@ -1030,7 +1096,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       setResolvedDurationSec(null);
       setStreamActive(false);
       ytIframePlayer.stop();
-      streamPlayer.clear();
+      streamPlayer.stopForTransition();
     }
   }, [currentTrack.id, matchRevision, settings.audioQuality, settings.audioFormat]);
 
@@ -1070,6 +1136,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     streamPlayer.stopForTransition();
 
     const currentAudioFormat = settings.audioFormat || 'auto';
+    const prewarmGen = ++prewarmGenRef.current;
     const prewarmTracks = (upcomingList: Track[]) => {
       for (const upcoming of upcomingList) {
         if (!upcoming || upcoming.id === FALLBACK_TRACK.id) continue;
@@ -1077,7 +1144,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         if (
           existing &&
           existing.audioQuality === settings.audioQuality &&
-          existing.audioFormat === currentAudioFormat
+          existing.audioFormat === currentAudioFormat &&
+          Date.now() - existing.cachedAt < 15 * 60_000
         ) {
           continue;
         }
@@ -1085,6 +1153,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           try {
             if (currentAudioFormat !== 'opus') {
               const saavnUrl = await fetchSaavnStreamForTrack(upcoming, settings.audioQuality);
+              if (prewarmGenRef.current !== prewarmGen) return;
               if (saavnUrl) {
                 if (preloadedNextMapRef.current.size >= 5) {
                   const oldest = preloadedNextMapRef.current.keys().next().value;
@@ -1097,17 +1166,19 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
                   url: saavnUrl,
                   fallbacks: [],
                   match: null,
+                  cachedAt: Date.now(),
                 });
                 return;
               }
             }
             const upcomingMatch = await resolveTrackToYouTube(upcoming);
-            if (!upcomingMatch) return;
+            if (prewarmGenRef.current !== prewarmGen || !upcomingMatch) return;
             const upcomingCandidates = await fetchYouTubeAudioCandidates(
               upcomingMatch.youtubeId,
               settings.audioQuality,
               currentAudioFormat
             );
+            if (prewarmGenRef.current !== prewarmGen) return;
             if (upcomingCandidates[0]) {
               if (preloadedNextMapRef.current.size >= 5) {
                 const oldest = preloadedNextMapRef.current.keys().next().value;
@@ -1121,6 +1192,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
                 headers: upcomingCandidates[0].headers,
                 fallbacks: upcomingCandidates.slice(1),
                 match: upcomingMatch,
+                cachedAt: Date.now(),
               });
             }
           } catch {
@@ -1133,12 +1205,13 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       prewarmTracks([upcoming, queue[currentIndex + 2]].filter((t): t is Track => Boolean(t)));
     };
 
-    // Fast synchronous path if next track was already pre-resolved (critical for screen-off autoplay)
+    // Fast synchronous path if next track was already pre-resolved and not expired
     const preloaded = preloadedNextMapRef.current.get(currentTrack.id);
     if (
       preloaded &&
       preloaded.audioQuality === settings.audioQuality &&
-      preloaded.audioFormat === currentAudioFormat
+      preloaded.audioFormat === currentAudioFormat &&
+      Date.now() - preloaded.cachedAt < 15 * 60_000
     ) {
       preloadedNextMapRef.current.delete(currentTrack.id);
       const resumeAt = positionSecRef.current;
@@ -1174,7 +1247,37 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       try {
         const resumeAt = positionSecRef.current;
 
-        // Try direct Saavn AAC stream first (on Android/iOS directly, and on PC/Web via local proxy) unless Opus is selected
+        // 0. Check local disk / warm stream cache first for instant playback
+        const cachedStream = await getCachedTrackStream(
+          currentTrack,
+          settings.audioQuality,
+          currentAudioFormat
+        );
+        if (cancelled) return;
+        if (
+          cachedStream &&
+          streamPlayer.loadAndPlay(
+            cachedStream.url,
+            effectiveVolume,
+            {
+              title: currentTrack.title,
+              artist: currentTrack.artistName,
+              albumTitle: currentTrack.albumTitle,
+              artworkUrl: currentTrack.artworkUrl || undefined,
+            },
+            resumeAt,
+            cachedStream.headers
+          )
+        ) {
+          loadedTrackKeyRef.current = key;
+          activeEngineRef.current = 'stream';
+          setStreamActive(true);
+          setIsResolvingStream(false);
+          prewarmNextTrack(queue[currentIndex + 1]);
+          return;
+        }
+
+        // 1. Try direct Saavn AAC stream first (on Android/iOS directly, and on PC/Web via local proxy) unless Opus is selected
         if ((settings.audioFormat || 'auto') !== 'opus') {
           const saavnUrl = await fetchSaavnStreamForTrack(currentTrack, settings.audioQuality);
           if (cancelled) return;
@@ -1192,6 +1295,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
               resumeAt
             )
           ) {
+            rememberTrackStream(currentTrack, settings.audioQuality, currentAudioFormat, saavnUrl);
             loadedTrackKeyRef.current = key;
             activeEngineRef.current = 'stream';
             setStreamActive(true);
@@ -1236,6 +1340,13 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
               firstCandidate.headers
             )
           ) {
+            rememberTrackStream(
+              currentTrack,
+              settings.audioQuality,
+              currentAudioFormat,
+              firstCandidate.url,
+              firstCandidate.headers
+            );
             loadedTrackKeyRef.current = key;
             activeEngineRef.current = 'stream';
             setStreamActive(true);
@@ -1318,10 +1429,14 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           setCatalogTracks((prev) => mergeById(prev, pool));
           setQueue((prev) => {
             const recentIds = new Set(prev.slice(-20).map((t) => t.id));
+            recentIds.add(seedTrack.id);
             const fresh = pool.filter((t) => !recentIds.has(t.id));
-            const toAppend = (fresh.length > 0 ? fresh : pool.filter((t) => t.id !== seedTrack.id)).slice(0, 12);
+            const fallbackPool = pool.filter((t) => t.id !== seedTrack.id);
+            const toAppend = (fresh.length > 0 ? fresh : fallbackPool).slice(0, 12);
             if (toAppend.length === 0) return prev;
-            return [...prev, ...toAppend];
+            const nextQ = [...prev, ...toAppend];
+            queueRef.current = nextQ;
+            return nextQ;
           });
         }
       } catch {
@@ -1344,34 +1459,41 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     await refillEndlessQueue(tailTrack);
   }, [queue, currentTrack, refillEndlessQueue]);
 
-  // Persist playback state (current track at index 0 + upNext, positionSec) on web and native
+  // Persist playback state cleanly without serializing on every 1s tick
   useEffect(() => {
     if (queue.length === 0 || currentTrack.id === FALLBACK_TRACK.id) return;
-    const saveState = () => {
-      const slicedQueue = queue.slice(currentIndex, currentIndex + 40);
-      writePersisted('viya_playback_v1', {
-        queue: slicedQueue,
-        currentIndex: 0,
+    const persistNow = () => {
+      savePlaybackState({
+        queue: queueRef.current,
+        currentIndex: currentIndexRef.current,
         positionSec: positionSecRef.current,
-        shuffle,
-        repeatMode,
+        shuffle: shuffleRef.current,
+        repeatMode: repeatModeRef.current,
         volume,
       });
     };
-    saveState();
+    persistNow();
+
+    const interval = isPlaying ? setInterval(persistNow, 5000) : null;
 
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      window.addEventListener('beforeunload', saveState);
-      return () => window.removeEventListener('beforeunload', saveState);
+      window.addEventListener('beforeunload', persistNow);
+      return () => {
+        if (interval) clearInterval(interval);
+        window.removeEventListener('beforeunload', persistNow);
+      };
     }
 
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'background' || nextState === 'inactive') {
-        saveState();
+        persistNow();
       }
     });
-    return () => sub.remove();
-  }, [queue, currentIndex, currentTrack.id, positionSec, shuffle, repeatMode, volume]);
+    return () => {
+      if (interval) clearInterval(interval);
+      sub.remove();
+    };
+  }, [queue, currentIndex, currentTrack.id, isPlaying, shuffle, repeatMode, volume]);
 
   // Keep queue endlessly stocked when <= 2 tracks remain ahead
   useEffect(() => {
@@ -1385,52 +1507,120 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     }
   }, [queue.length, currentIndex, currentTrack, refillEndlessQueue]);
 
-  const nextTrack = useCallback(() => {
-    const decision = computeNextQueueState({
-      queue,
-      currentIndex,
-      repeatMode,
-      shuffle,
-    });
-    if (decision.action === 'repeat_one') {
-      setPositionSec(0);
-      setIsPlaying(true);
-      return;
-    }
-    if (decision.action === 'advance') {
-      setCurrentIndex(decision.nextIndex);
-      setPositionSec(0);
-      setIsPlaying(true);
-      return;
-    }
-    if (decision.action === 'wrap') {
-      if (decision.nextQueue !== queue) {
-        setQueue(decision.nextQueue);
-      }
-      setCurrentIndex(0);
-      setPositionSec(0);
-      setIsPlaying(true);
-      return;
-    }
+  const advanceTrack = useCallback(
+    (reason: 'ended' | 'manual' = 'manual') => {
+      const activeQueue = queueRef.current;
+      const activeIndex = currentIndexRef.current;
+      const activeTrack = activeQueue[activeIndex] || currentTrackRef.current;
 
-    // Endless queue: append fresh tracks when reaching the end instead of stopping
-    const recentIds = new Set(queue.slice(-12).map((t) => t.id));
-    const fresh = catalogTracks.filter((t) => !recentIds.has(t.id));
-    const nextBatch = (fresh.length > 0 ? fresh : catalogTracks.filter((t) => t.id !== currentTrack.id)).slice(0, 8);
-    if (nextBatch.length > 0) {
-      setQueue((prev) => [...prev, ...nextBatch]);
-      setCurrentIndex((prevIdx) => prevIdx + 1);
-      setPositionSec(0);
-      refillEndlessQueue(nextBatch[0]);
-    } else if (queue.length > 0) {
-      setCurrentIndex(0);
-      setPositionSec(0);
-    }
-  }, [queue, currentIndex, repeatMode, shuffle, catalogTracks, currentTrack, refillEndlessQueue]);
+      if (
+        reason === 'manual' &&
+        activeTrack &&
+        activeTrack.id !== FALLBACK_TRACK.id &&
+        positionSecRef.current > 2 &&
+        activeTrack.durationSec > 10 &&
+        positionSecRef.current < activeTrack.durationSec * 0.4
+      ) {
+        setSkippedTrackIds((prev) =>
+          [activeTrack.id, ...prev.filter((id) => id !== activeTrack.id)].slice(0, 50)
+        );
+      }
+
+      const effectiveRepeat =
+        reason === 'manual' && repeatModeRef.current === 'one' ? 'all' : repeatModeRef.current;
+
+      const decision = computeNextQueueState({
+        queue: activeQueue,
+        currentIndex: activeIndex,
+        repeatMode: effectiveRepeat,
+        shuffle: shuffleRef.current,
+      });
+
+      if (decision.action === 'empty') {
+        setIsPlaying(false);
+        return;
+      }
+
+      if (decision.action === 'repeat_one') {
+        positionSecRef.current = 0;
+        setPositionSec(0);
+        setIsPlaying(true);
+        const meta = activeTrack
+          ? {
+              title: activeTrack.title,
+              artist: activeTrack.artistName,
+              albumTitle: activeTrack.albumTitle,
+              artworkUrl: activeTrack.artworkUrl || undefined,
+            }
+          : undefined;
+        if (activeEngineRef.current === 'yt') {
+          ytIframePlayer.restart();
+        } else {
+          streamPlayer.restart(meta);
+        }
+        return;
+      }
+
+      if (decision.action === 'advance') {
+        currentIndexRef.current = decision.nextIndex;
+        setCurrentIndex(decision.nextIndex);
+        positionSecRef.current = 0;
+        setPositionSec(0);
+        setIsPlaying(true);
+        return;
+      }
+
+      if (decision.action === 'wrap') {
+        if (decision.nextQueue !== activeQueue) {
+          queueRef.current = decision.nextQueue;
+          setQueue(decision.nextQueue);
+        }
+        currentIndexRef.current = 0;
+        setCurrentIndex(0);
+        positionSecRef.current = 0;
+        setPositionSec(0);
+        setIsPlaying(true);
+        return;
+      }
+
+      // Endless queue: append fresh tracks when reaching the end instead of stopping
+      const recentIds = new Set(activeQueue.slice(-12).map((t) => t.id));
+      const fresh = catalogTracks.filter((t) => !recentIds.has(t.id));
+      const nextBatch = (
+        fresh.length > 0 ? fresh : catalogTracks.filter((t) => t.id !== activeTrack?.id)
+      ).slice(0, 8);
+      if (nextBatch.length > 0) {
+        const nextQ = [...activeQueue, ...nextBatch];
+        const nextIdx = activeIndex + 1;
+        queueRef.current = nextQ;
+        currentIndexRef.current = nextIdx;
+        setQueue(nextQ);
+        setCurrentIndex(nextIdx);
+        positionSecRef.current = 0;
+        setPositionSec(0);
+        setIsPlaying(true);
+        refillEndlessQueue(nextBatch[0]);
+      } else if (activeQueue.length > 1) {
+        currentIndexRef.current = 0;
+        setCurrentIndex(0);
+        positionSecRef.current = 0;
+        setPositionSec(0);
+        setIsPlaying(true);
+      } else {
+        if (activeTrack && activeTrack.id !== FALLBACK_TRACK.id) {
+          void refillEndlessQueue(activeTrack);
+        }
+        setIsPlaying(false);
+      }
+    },
+    [catalogTracks, refillEndlessQueue]
+  );
+
+  const nextTrack = useCallback(() => advanceTrack('manual'), [advanceTrack]);
 
   useEffect(() => {
-    nextTrackRef.current = nextTrack;
-  }, [nextTrack]);
+    nextTrackRef.current = (opts) => advanceTrack(opts?.reason ?? 'manual');
+  }, [advanceTrack]);
 
   useEffect(() => {
     if (!isPlaying || streamActive) return;
@@ -1482,16 +1672,37 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   );
 
   const prevTrack = useCallback(() => {
-    if (positionSec > 3) {
+    const decision = computePrevTransition({
+      queueLength: queueRef.current.length,
+      currentIndex: currentIndexRef.current,
+      positionSec: positionSecRef.current,
+    });
+    if (decision.action === 'restart') {
+      positionSecRef.current = 0;
       setPositionSec(0);
+      const track = currentTrackRef.current;
+      const meta =
+        track && track.id !== FALLBACK_TRACK.id
+          ? {
+              title: track.title,
+              artist: track.artistName,
+              albumTitle: track.albumTitle,
+              artworkUrl: track.artworkUrl || undefined,
+            }
+          : undefined;
+      if (activeEngineRef.current === 'yt') {
+        ytIframePlayer.restart();
+      } else {
+        streamPlayer.restart(meta);
+      }
       return;
     }
-    setCurrentIndex((prevIdx) => {
-      const nextIdx = prevIdx > 0 ? prevIdx - 1 : Math.max(0, queue.length - 1);
-      return nextIdx;
-    });
+    currentIndexRef.current = decision.nextIndex;
+    setCurrentIndex(decision.nextIndex);
+    positionSecRef.current = 0;
     setPositionSec(0);
-  }, [positionSec, queue]);
+    setIsPlaying(true);
+  }, []);
   useEffect(() => {
     prevTrackRef.current = prevTrack;
   }, [prevTrack]);
@@ -1505,6 +1716,10 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       }
       streamPlayer.unlock();
       if (!options?.keepRadio) {
+        radioRequestTokenRef.current += 1;
+        radioSeedRef.current = null;
+        radioSnapshotRef.current = null;
+        manualRadioEditsRef.current = 0;
         setRadioSeed(null);
       }
       setCatalogTracks((prev) => mergeById(prev, [track]));
@@ -1538,6 +1753,10 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     (trackIds: string[], startIndex = 0) => {
       userPlaybackInteractedRef.current = true;
       streamPlayer.unlock();
+      radioRequestTokenRef.current += 1;
+      radioSeedRef.current = null;
+      radioSnapshotRef.current = null;
+      manualRadioEditsRef.current = 0;
       setRadioSeed(null);
       const tracks = trackIds
         .map((id) => catalogTracks.find((t) => t.id === id))
@@ -1558,22 +1777,41 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     [catalogTracks, recordRecentlyPlayed, settings.showExplicit, notify]
   );
 
-  const radioSeedRef = useRef<string | null>(null);
-
   const startSongRadio = useCallback(
     (track: Track) => {
       userPlaybackInteractedRef.current = true;
+      if (!radioSnapshotRef.current && queueRef.current.length > 0 && currentTrackRef.current.id !== FALLBACK_TRACK.id) {
+        radioSnapshotRef.current = createRadioSnapshot({
+          queue: queueRef.current,
+          currentIndex: currentIndexRef.current,
+          positionSec: positionSecRef.current,
+          shuffle: shuffleRef.current,
+          repeatMode: repeatModeRef.current,
+        });
+      }
+      const reqToken = ++radioRequestTokenRef.current;
+      manualRadioEditsRef.current = 0;
+
       setShuffle(false);
-      const pool = catalogTracks.length > 0 ? catalogTracks : queue;
-      const sameArtist = pool.filter((t) => t.id !== track.id && t.artistId === track.artistId);
-      const others = pool
-        .filter((t) => t.id !== track.id && t.artistId !== track.artistId)
-        .sort(() => Math.random() - 0.5);
-      const initialQueue = [track, ...sameArtist, ...others];
+      shuffleRef.current = false;
+      const pool = catalogTracks.length > 0 ? catalogTracks : queueRef.current;
+      const rankedFallback = rankAndDiversifyRadioTracks({
+        seedTrack: track,
+        candidates: deduplicateTracksByIdentity(pool, track),
+        listeningHistory,
+        likedTrackIds,
+        skippedTrackIds,
+        recentlyPlayedIds: recentlyPlayedTracks.map((t) => t.id),
+        rngSeed: Date.now(),
+      });
+      const initialQueue = [track, ...rankedFallback];
       radioSeedRef.current = track.id;
       setRadioSeed(track);
+      queueRef.current = initialQueue;
+      currentIndexRef.current = 0;
       setQueue(initialQueue);
       setCurrentIndex(0);
+      positionSecRef.current = 0;
       setPositionSec(0);
       setIsPlaying(true);
       lastAutoRecordedIdRef.current = track.id;
@@ -1581,36 +1819,60 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       notify(`Playing ${track.title} radio`);
 
       // Enrich radio queue using Meld's related artists & top tracks
-      buildMeldSongRadioQueue(track, pool)
+      buildMeldSongRadioQueue(track, pool, {
+        listeningHistory,
+        likedTrackIds,
+        skippedTrackIds,
+        recentlyPlayedIds: recentlyPlayedTracks.map((t) => t.id),
+      })
         .then(({ queue: meldQueue, discoveredArtists }) => {
-          if (radioSeedRef.current !== track.id || meldQueue.length <= 1) return;
+          if (radioRequestTokenRef.current !== reqToken || radioSeedRef.current !== track.id || meldQueue.length <= 1) {
+            return;
+          }
           setCatalogTracks((prev) => mergeById(prev, meldQueue));
           if (discoveredArtists.length > 0) {
             setCatalogArtists((prev) => mergeById(prev, discoveredArtists));
           }
           setQueue((prev) => {
-            const current = prev[0];
-            if (!current || current.id !== track.id) return prev;
-            if (currentTrackRef.current.id === track.id) {
-              return meldQueue;
-            }
-            const activeIdx = prev.findIndex((t) => t.id === currentTrackRef.current.id);
-            if (activeIdx <= 0) return meldQueue;
-            const head = prev.slice(0, activeIdx + 1);
-            const headIds = new Set(head.map((t) => t.id));
-            return [...head, ...meldQueue.filter((t) => !headIds.has(t.id))];
+            const merged = mergeRadioRecommendations({
+              currentQueue: prev,
+              currentIndex: currentIndexRef.current,
+              seedTrackId: track.id,
+              recommendedQueue: meldQueue,
+              manualUpcomingCount: manualRadioEditsRef.current,
+            });
+            queueRef.current = merged;
+            return merged;
           });
         })
         .catch(() => {
           // keep initial radio queue on error
         });
     },
-    [catalogTracks, queue, recordRecentlyPlayed, notify]
+    [catalogTracks, listeningHistory, likedTrackIds, skippedTrackIds, recentlyPlayedTracks, recordRecentlyPlayed, notify]
   );
 
   const stopRadio = useCallback(() => {
+    radioRequestTokenRef.current += 1;
     radioSeedRef.current = null;
+    manualRadioEditsRef.current = 0;
     setRadioSeed(null);
+    const snapshot = radioSnapshotRef.current;
+    radioSnapshotRef.current = null;
+    if (snapshot && snapshot.queue.length > 0) {
+      queueRef.current = snapshot.queue;
+      currentIndexRef.current = snapshot.currentIndex;
+      positionSecRef.current = snapshot.positionSec;
+      shuffleRef.current = snapshot.shuffle;
+      repeatModeRef.current = snapshot.repeatMode;
+      setQueue(snapshot.queue);
+      setCurrentIndex(snapshot.currentIndex);
+      setPositionSec(snapshot.positionSec);
+      setShuffle(snapshot.shuffle);
+      setRepeatMode(snapshot.repeatMode);
+      notify('Radio stopped — restored previous queue');
+      return;
+    }
     notify('Radio stopped');
   }, [notify]);
 
@@ -1952,33 +2214,73 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
   }, []);
 
+  const playNext = useCallback(
+    (track: Track) => {
+      setCatalogTracks((prev) => mergeById(prev, [track]));
+      if (radioSeedRef.current) {
+        manualRadioEditsRef.current += 1;
+      }
+      setQueue((prev) => {
+        const nextQ = insertTrackNext(prev, currentIndexRef.current, track);
+        queueRef.current = nextQ;
+        return nextQ;
+      });
+      notify(`Playing "${track.title}" next`);
+    },
+    [notify]
+  );
+
   const addToQueue = useCallback(
     (track: Track) => {
       setCatalogTracks((prev) => mergeById(prev, [track]));
+      if (radioSeedRef.current) {
+        manualRadioEditsRef.current += 1;
+      }
       setQueue((prev) => {
-        const insertAt = currentIndex + 1;
-        const filtered = prev.filter((t, idx) => idx <= currentIndex || t.id !== track.id);
-        return [...filtered.slice(0, insertAt), track, ...filtered.slice(insertAt)];
+        const nextQ = appendTrackToQueue(prev, track);
+        queueRef.current = nextQ;
+        return nextQ;
       });
       notify('Added to queue');
     },
-    [currentIndex, notify]
+    [notify]
   );
 
-  const removeFromQueue = useCallback(
-    (trackId: string) => {
-      setQueue((prev) => {
-        const idx = prev.findIndex((t, i) => i > currentIndex && t.id === trackId);
-        if (idx === -1) return prev;
-        return [...prev.slice(0, idx), ...prev.slice(idx + 1)];
-      });
-    },
-    [currentIndex]
-  );
+  const removeFromQueue = useCallback((trackId: string) => {
+    setQueue((prev) => {
+      const res = removeTrackAtOrById(prev, currentIndexRef.current, trackId);
+      queueRef.current = res.queue;
+      if (res.currentIndex !== currentIndexRef.current) {
+        currentIndexRef.current = res.currentIndex;
+        setCurrentIndex(res.currentIndex);
+      }
+      return res.queue;
+    });
+  }, []);
+
+  const removeQueueItemAt = useCallback((upcomingOffset: number) => {
+    setQueue((prev) => {
+      const nextQ = removeUpcomingAtOffset(prev, currentIndexRef.current, upcomingOffset);
+      queueRef.current = nextQ;
+      return nextQ;
+    });
+  }, []);
+
+  const reorderQueue = useCallback((fromOffset: number, toOffset: number) => {
+    setQueue((prev) => {
+      const nextQ = reorderUpcomingQueue(prev, currentIndexRef.current, fromOffset, toOffset);
+      queueRef.current = nextQ;
+      return nextQ;
+    });
+  }, []);
 
   const clearUpNext = useCallback(() => {
-    setQueue((prev) => prev.slice(0, currentIndex + 1));
-  }, [currentIndex]);
+    setQueue((prev) => {
+      const nextQ = clearUpcomingQueue(prev, currentIndexRef.current);
+      queueRef.current = nextQ;
+      return nextQ;
+    });
+  }, []);
 
   const toggleLikeTrack = useCallback((trackId: string) => {
     setLikedTrackIds((prev) => {
@@ -2380,6 +2682,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     createAiPlaylist,
     notice,
     notify,
+    menuTrack,
+    setMenuTrack,
     playTrack,
     playCollection,
     togglePlayPause,
@@ -2390,8 +2694,11 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     toggleMute,
     toggleShuffle,
     cycleRepeatMode,
+    playNext,
     addToQueue,
     removeFromQueue,
+    removeQueueItemAt,
+    reorderQueue,
     clearUpNext,
     loadMoreQueue,
     isLoadingMoreQueue,
