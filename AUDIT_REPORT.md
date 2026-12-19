@@ -76,3 +76,39 @@
 - **Testing Performed**: `npx tsc --noEmit`.
 - **Verification Result**: Passed (`tsc exit: 0`).
 - **Remaining Risks**: None.
+
+
+---
+
+## Viya 2.0 Upgrade Log (Milestones 1–10)
+
+### Security & Streaming Fixes (Milestone 2)
+- **Jam Security (`src/utils/crypto.ts`, `src/services/jamService.ts`, `src/components/JamModal.tsx`)**:
+  - Replaced predictable 5-char room codes with 10-char high-entropy codes (`generateJamRoomCode`) and SHA-256 hashed ntfy topics (`topicForCode`).
+  - Added HMAC-SHA256 message signing (`signJamMessage`), constant-time verification (`constantTimeEqual`), ±90s replay window (`MAX_CLOCK_SKEW_MS`), bounded nonce/envelope deduplication, host-only `state` authorization, and runtime payload validation (`sanitizeTrack`).
+- **Streaming Proxy (`scripts/spotifyProxy.mjs`)**:
+  - Guarded `res.on('close')` with `!res.writableEnded` so normal stream completions are not aborted prematurely; added explicit upstream body cancellation (`upstream.body.cancel()`) and stream cleanup (`stream.destroy()`).
+  - Added `POST /api/ai-music` reading `process.env.OPENAI_API_KEY` server-side and returning `{ fallback: true }` when unconfigured.
+
+### Playback Reliability & Architecture (Milestones 3–4)
+- **Single-Flight Jam Polling & State Safety (`src/context/PlayerContext.tsx`)**:
+  - Replaced overlapping `setInterval` Jam polling with a single-flight `setTimeout` + `AbortController` loop, monotonic `since` cursor, and exponential backoff.
+  - Moved side effects (`jamLocalPausedRef`, `setQueue`) out of React state updater functions and moved render-time ref updates into `useEffect`.
+- **Modularization (`src/context/queueUtils.ts`, `src/context/playerPersistence.ts`, `src/services/audioProvider.ts`)**:
+  - Extracted pure queue operations (`shuffleQueueTail`, `insertTrackNext`, `removeTrackAtOrById`, `computeNextQueueState`, `computePrevIndex`).
+  - Extracted typed persistence helpers (`savePlaybackState`, `loadPlaybackState`, `saveSettingsState`, `saveUserPlaylists`).
+  - Added unified `AudioProvider` interface (`saavnAudioProvider`, `youtubeAudioProvider`, `resolveBestTrackStream`).
+
+### New Features (Milestones 6–9)
+- **AI Music Assistant (`src/services/aiAssistantService.ts`, `src/screens/SearchScreen.tsx`)**:
+  - Natural-language intent parsing (`parseMusicIntent`), server-backed `/api/ai-music` with local fallback, and real Spotify provider validation (`validateAiTracks`).
+- **Viya Wrapped (`src/services/wrappedService.ts`, `src/screens/RecentsScreen.tsx`)**:
+  - Real listening-history analytics (`computeViyaWrapped`) and shareable summary text (`formatWrappedShareText`).
+- **Collaborative & Smart Playlists (`src/services/smartPlaylistService.ts`, `src/types/music.ts`, `src/context/PlayerContext.tsx`)**:
+  - Added collaborative metadata (`isCollaborative`, `inviteCode`, `contributors`, `activityLog`), `enablePlaylistCollaboration`, and `reorderPlaylistTracks`.
+  - Added 7 auto-updated Smart Playlists (`buildSmartPlaylists`: Recently Played, Most Played, Forgotten Favorites, Discover Weekly, New Music, Favorite Artists, Never Played) with filtering (`filterSmartTracks`).
+- **Advanced Playback (`src/context/PlayerContext.tsx`, `src/screens/QueueScreen.tsx`)**:
+  - Added `stopAfterCurrent` / `toggleStopAfterCurrent`, skip tracking (`skippedTrackIds`), and queue/playback restoration.
+
+### Automated Tests (`tests/viya.test.mjs`)
+- Added Node `--experimental-strip-types --test` suite covering queue operations, track switching, end-of-track refill, provider matching, Jam HMAC/replay/validation, Jam NDJSON polling, streaming proxy host rejection & AI endpoint, playback persistence, AI recommendation validation, Viya Wrapped, and Smart Playlists (`npm test`).

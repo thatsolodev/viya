@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { fetchWithTimeout } from '../utils/network';
 import { readPersisted, writePersisted } from '../utils/storage';
@@ -42,6 +43,7 @@ export async function markUpdateDownloaded(version: string): Promise<void> {
 }
 
 export async function checkForGitHubUpdate(): Promise<AppUpdateInfo | null> {
+  if (Platform.OS !== 'android') return null;
   try {
     const res = await fetchWithTimeout(
       GITHUB_RELEASES_LATEST_URL,

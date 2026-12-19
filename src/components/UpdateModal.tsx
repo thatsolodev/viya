@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { AppUpdateInfo, checkForGitHubUpdate, getCurrentAppVersion, markUpdateDownloaded } from '../services/updateService';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
@@ -9,6 +9,7 @@ export const UpdateModal: React.FC = () => {
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
+    if (Platform.OS !== 'android') return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       const info = await checkForGitHubUpdate();

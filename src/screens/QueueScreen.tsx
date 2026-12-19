@@ -21,6 +21,8 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
     clearUpNext,
     loadMoreQueue,
     isLoadingMoreQueue,
+    stopAfterCurrent,
+    toggleStopAfterCurrent,
     navigate,
   } = usePlayer();
 
@@ -73,11 +75,18 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
             <Text style={styles.sectionLabel}>
               {radioSeed ? `Next from radio (${upNext.length})` : `Next up (${upNext.length})`}
             </Text>
-            {upNext.length > 0 && (
-              <Pressable onPress={clearUpNext} style={styles.clearBtn}>
-                <Text style={styles.clearText}>Clear queue</Text>
+            <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
+              <Pressable onPress={toggleStopAfterCurrent} style={styles.clearBtn}>
+                <Text style={styles.clearText}>
+                  {stopAfterCurrent ? 'Stopping after track' : 'Stop after track'}
+                </Text>
               </Pressable>
-            )}
+              {upNext.length > 0 && (
+                <Pressable onPress={clearUpNext} style={styles.clearBtn}>
+                  <Text style={styles.clearText}>Clear queue</Text>
+                </Pressable>
+              )}
+            </View>
           </View>
         </>
       }

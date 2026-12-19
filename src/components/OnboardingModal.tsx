@@ -51,12 +51,16 @@ export const OnboardingModal: React.FC = () => {
   const [isLoadingArtists, setIsLoadingArtists] = useState(false);
   const [artistQuery, setArtistQuery] = useState('');
   const catalogArtistsRef = useRef(catalogArtists);
-  catalogArtistsRef.current = catalogArtists;
+  useEffect(() => {
+    catalogArtistsRef.current = catalogArtists;
+  }, [catalogArtists]);
 
   useEffect(() => {
     if (!onboardingReady || onboardingCompleted || step !== 'artists') return;
     let active = true;
-    setIsLoadingArtists(true);
+    Promise.resolve().then(() => {
+      if (active) setIsLoadingArtists(true);
+    });
     fetchArtistsForLanguages(selectedLanguages)
       .then((fetched) => {
         if (!active) return;

@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { AudioQualityOption, Track } from '../types/music';
 import { decryptSaavnUrl } from '../utils/desEcb';
-import { fetchWithTimeout } from '../utils/network';
+import { fetchWithTimeout, getProxyBaseUrl } from '../utils/network';
 import { MatchCandidate, bestCandidate } from './trackMatcher';
 
 const JIOSAAVN_DIRECT_API = 'https://www.jiosaavn.com/api.php';
@@ -63,7 +63,11 @@ function buildQualityUrlsFromEncrypted(encryptedUrl: string, is320Kbps: boolean)
 async function queryDirectJioSaavn(
   query: string
 ): Promise<Array<MatchCandidate & { downloadUrl?: any[] }>> {
-  const url = `${JIOSAAVN_DIRECT_API}?__call=search.getResults&p=1&n=10&q=${encodeURIComponent(query)}&_format=json&_marker=0&api_version=4&ctx=web6dot0`;
+  const qs = `?__call=search.getResults&p=1&n=10&q=${encodeURIComponent(query)}&_format=json&_marker=0&api_version=4&ctx=web6dot0`;
+  const url =
+    Platform.OS === 'web'
+      ? `${getProxyBaseUrl()}/api/saavn${qs}`
+      : `${JIOSAAVN_DIRECT_API}${qs}`;
   const res = await fetchWithTimeout(
     url,
     Platform.OS === 'web'
@@ -197,7 +201,11 @@ export async function fetchSaavnStreamForTrack(
 
       const url = pickSaavnQualityUrl(matched.downloadUrl, quality);
       console.log(`[Saavn] match q="${q}" title="${matched.title}" conf=${best.confidence} score=${best.total.toFixed(2)} url=${Boolean(url)}`);
-      if (url) return url;
+      if (url) {
+        return Platform.OS === 'web'
+          ? `${getProxyBaseUrl()}/api/stream?url=${encodeURIComponent(url)}`
+          : url;
+      }
     }
     return null;
   } catch {

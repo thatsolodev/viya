@@ -1,4 +1,4 @@
-import { Album, Artist, ArtistOverview, ListeningRecord, Playlist, Track } from '../types/music';
+import type { Album, Artist, ArtistOverview, ListeningRecord, Playlist, Track } from '../types/music';
 import { fetchSpotifyArtistOverview, searchSpotify } from './spotifyService';
 
 const DAY_MS = 24 * 60 * 60 * 1000;

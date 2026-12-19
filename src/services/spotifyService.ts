@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { Album, Artist, ArtistOverview, Playlist, Track } from '../types/music';
+import type { Album, Artist, ArtistOverview, Playlist, Track } from '../types/music';
 import { BoundedMap, fetchWithTimeout, getProxyBaseUrl } from '../utils/network';
 
 const NUANCE_GIST_URL = 'https://api.github.com/gists/22ed9c6ba463899e933427f7de1f0eef';

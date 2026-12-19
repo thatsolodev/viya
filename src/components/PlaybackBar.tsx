@@ -15,15 +15,10 @@ interface PlaybackBarProps {
 export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
   const sleepAnchorRef = useRef<React.ComponentRef<typeof View>>(null);
+  const effectiveSleepMenuOpen = isDesktop && sleepMenuOpen;
 
   useEffect(() => {
-    if (!isDesktop && sleepMenuOpen) {
-      setSleepMenuOpen(false);
-    }
-  }, [isDesktop, sleepMenuOpen]);
-
-  useEffect(() => {
-    if (!sleepMenuOpen || Platform.OS !== 'web' || typeof document === 'undefined') return;
+    if (!effectiveSleepMenuOpen || Platform.OS !== 'web' || typeof document === 'undefined') return;
 
     const handlePointerDown = (event: PointerEvent) => {
       const anchor = sleepAnchorRef.current as unknown as {
@@ -398,7 +393,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
             {Boolean(sleepRemainingMin) && <View style={styles.activeDot} />}
           </Pressable>
 
-          {sleepMenuOpen && (
+          {effectiveSleepMenuOpen && (
             <View style={styles.sleepPopover}>
               <Text style={styles.sleepTitle}>Sleep timer</Text>
               <Text style={styles.sleepSub}>

@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { SEARCH_GENRES } from '../data/catalog';
 import { usePlayer } from '../context/PlayerContext';
 import { SpotifySearchResults, searchSpotify } from '../services/spotifyService';
+import { AiMusicResponse, askMusicAssistant } from '../services/aiAssistantService';
 import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
@@ -21,6 +22,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
   const [gridWidth, setGridWidth] = useState(0);
   const [searching, setSearching] = useState(false);
   const [remoteResults, setRemoteResults] = useState<SpotifySearchResults | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResult, setAiResult] = useState<AiMusicResponse | null>(null);
 
   const {
     catalogTracks,
@@ -33,7 +36,29 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
     playCollection,
     currentTrack,
     isPlaying,
+    likedTrackIds,
+    skippedTrackIds,
+    createAiPlaylist,
   } = usePlayer();
+
+  const runAiPrompt = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean) return;
+    setAiLoading(true);
+    try {
+      const res = await askMusicAssistant({
+        prompt: clean,
+        currentTrack,
+        likedTrackIds,
+        skippedTrackIds,
+        catalogTracks,
+        catalogArtists,
+      });
+      setAiResult(res);
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   const cardWidth = isDesktop ? LAYOUT.cardWidthDesktop : LAYOUT.cardWidthMobile;
   const trimmed = query.trim();
@@ -46,17 +71,19 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
       : undefined;
 
   const catalogRef = useRef({ catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists });
-  catalogRef.current = { catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists };
+  useEffect(() => {
+    catalogRef.current = { catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists };
+  }, [catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists]);
 
   useEffect(() => {
     if (!trimmed) {
-      setRemoteResults(null);
-      setSearching(false);
       return;
     }
 
     let active = true;
-    setSearching(true);
+    Promise.resolve().then(() => {
+      if (active) setSearching(true);
+    });
     const timer = setTimeout(() => {
       searchSpotify(trimmed, 16)
         .then((res) => {
@@ -99,7 +126,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
     };
   }, [trimmed, registerDiscoveryResults]);
 
-  const results = remoteResults;
+  const results = trimmed ? remoteResults : null;
   const hasResults = Boolean(
     results &&
       (results.tracks.length > 0 ||
@@ -131,7 +158,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
             Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null,
           ]}
         />
-        {searching && <ActivityIndicator size="small" color={COLORS.accent} />}
+        {Boolean(trimmed) && searching && <ActivityIndicator size="small" color={COLORS.accent} />}
         {query.length > 0 && (
           <Pressable onPress={() => setQuery('')} accessibilityLabel="Clear search">
             <Ionicons name="close-circle" size={ICON_SIZES.md} color={COLORS.textSecondary} />
@@ -152,7 +179,61 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
                 <Text style={styles.suggestionText}>{tag}</Text>
               </Pressable>
             ))}
+            <Pressable
+              onPress={() => void runAiPrompt('Play something for a late-night drive')}
+              style={[styles.suggestionChip, { borderColor: COLORS.accent }]}
+            >
+              <Text style={[styles.suggestionText, { color: COLORS.accent }]}>Ask AI</Text>
+            </Pressable>
           </View>
+
+          {(aiLoading || aiResult) && (
+            <View
+              style={{
+                marginBottom: SPACING.lg,
+                backgroundColor: COLORS.bgElevated,
+                borderRadius: RADII.md,
+                padding: SPACING.md,
+                gap: SPACING.sm,
+              }}
+            >
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={styles.sectionTitle}>{aiResult?.playlistTitle || 'AI Music Assistant'}</Text>
+                {aiResult && aiResult.tracks.length > 0 && (
+                  <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
+                    <Pressable
+                      onPress={() => playTrack(aiResult.tracks[0], aiResult.tracks)}
+                      style={styles.suggestionChip}
+                    >
+                      <Text style={styles.suggestionText}>Play all</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => createAiPlaylist(aiResult.playlistTitle, aiResult.tracks)}
+                      style={styles.suggestionChip}
+                    >
+                      <Text style={styles.suggestionText}>Save</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+              {aiLoading ? (
+                <ActivityIndicator color={COLORS.accent} />
+              ) : (
+                <>
+                  <Text style={styles.emptySubtitle}>{aiResult?.message}</Text>
+                  {aiResult?.tracks.slice(0, 8).map((track, idx) => (
+                    <TrackRow
+                      key={`ai-${track.id}-${idx}`}
+                      track={track}
+                      index={idx}
+                      showArtwork
+                      onPlay={() => playTrack(track, aiResult.tracks)}
+                    />
+                  ))}
+                </>
+              )}
+            </View>
+          )}
 
           <Text style={styles.sectionTitle}>Browse all</Text>
           <View
@@ -187,7 +268,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
       {Boolean(trimmed) && !searching && !hasResults && (
         <View style={styles.emptyState}>
           <Ionicons name="search-outline" size={40} color={COLORS.textMuted} />
-          <Text style={styles.emptyTitle}>No results found for "{query}"</Text>
+          <Text style={styles.emptyTitle}>No results found for &ldquo;{query}&rdquo;</Text>
           <Text style={styles.emptySubtitle}>
             Check your spelling or try searching for another song, artist, album, or playlist.
           </Text>

@@ -125,20 +125,10 @@ function extractFromPixels(pixels: Uint8ClampedArray): ExtractedPalette | null {
 
 export function useCoverColors(imageUrl: string, fallbackHex: string): ExtractedPalette {
   const fallbackRgb = hexToRgb(fallbackHex);
-  const [palette, setPalette] = useState<ExtractedPalette>(() => {
-    return colorCache.get(imageUrl) || { primaryRgb: fallbackRgb, secondaryRgb: fallbackRgb };
-  });
+  const [extractedState, setExtractedState] = useState<{ url: string; palette: ExtractedPalette } | null>(null);
 
   useEffect(() => {
-    const fb = hexToRgb(fallbackHex);
-    const cached = colorCache.get(imageUrl);
-    if (cached) {
-      setPalette(cached);
-      return;
-    }
-    setPalette({ primaryRgb: fb, secondaryRgb: fb });
-
-    if (Platform.OS !== 'web' || typeof window === 'undefined' || !imageUrl) {
+    if (colorCache.has(imageUrl) || Platform.OS !== 'web' || typeof window === 'undefined' || !imageUrl) {
       return;
     }
 
@@ -158,7 +148,7 @@ export function useCoverColors(imageUrl: string, fallbackHex: string): Extracted
         const extracted = extractFromPixels(data);
         if (extracted && !cancelled) {
           colorCache.set(imageUrl, extracted);
-          setPalette(extracted);
+          setExtractedState({ url: imageUrl, palette: extracted });
         }
       } catch {
         // Host blocked canvas pixel access — keep fallback
@@ -171,5 +161,8 @@ export function useCoverColors(imageUrl: string, fallbackHex: string): Extracted
     };
   }, [imageUrl, fallbackHex]);
 
-  return palette;
+  const cached = colorCache.get(imageUrl);
+  if (cached) return cached;
+  if (extractedState && extractedState.url === imageUrl) return extractedState.palette;
+  return { primaryRgb: fallbackRgb, secondaryRgb: fallbackRgb };
 }

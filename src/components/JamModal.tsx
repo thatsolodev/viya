@@ -106,10 +106,10 @@ export const JamModal: React.FC = () => {
                   />
                   <Pressable
                     onPress={handleJoin}
-                    disabled={normalizedLen < 4}
+                    disabled={normalizedLen < 8}
                     style={[
                       styles.secondaryBtn,
-                      normalizedLen < 4 && { opacity: 0.45 },
+                      normalizedLen < 8 && { opacity: 0.45 },
                     ]}
                   >
                     <Text style={styles.secondaryBtnText}>Join</Text>

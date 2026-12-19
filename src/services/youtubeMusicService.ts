@@ -453,8 +453,6 @@ export async function resolveTrackToYouTube(track: Track): Promise<TrackMatchRec
   return work;
 }
 
-const streamCache = new BoundedMap<string, { url: string; expiresAt: number }>(150);
-
 function getTargetBitrateBps(quality: AudioQualityOption): number {
   switch (quality) {
     case 'low':
@@ -800,7 +798,7 @@ export async function fetchYouTubeAudioCandidates(
           candidates.push({ url: finalUrl, headers: { 'User-Agent': ua } });
         }
       }
-      const hlsUrl = json?.streamingData?.hlsManifestUrl;
+      const hlsUrl = Platform.OS === 'web' ? null : json?.streamingData?.hlsManifestUrl;
       if (typeof hlsUrl === 'string' && hlsUrl) {
         const finalHlsUrl =
           usePoToken && mintedPoToken?.streamingDataToken

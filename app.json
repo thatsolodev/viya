@@ -38,7 +38,7 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./public/favicon.svg"
+      "favicon": "./assets/icon.png"
     },
     "plugins": [
       [

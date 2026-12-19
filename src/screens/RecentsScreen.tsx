@@ -1,7 +1,8 @@
-import React from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
+import { formatWrappedShareText } from '../services/wrappedService';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { TrackRow } from '../components/TrackRow';
 
@@ -10,7 +11,26 @@ interface RecentsScreenProps {
 }
 
 export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
-  const { recentlyPlayedTracks, playTrack, clearRecentlyPlayed, navigate } = usePlayer();
+  const { recentlyPlayedTracks, playTrack, clearRecentlyPlayed, navigate, wrappedStats, notify } = usePlayer();
+  const [showWrapped, setShowWrapped] = useState(false);
+
+  const handleShareWrapped = async () => {
+    const text = formatWrappedShareText(wrappedStats);
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(text);
+        notify('Wrapped summary copied');
+      } catch {
+        notify('Could not copy summary');
+      }
+      return;
+    }
+    try {
+      await Share.share({ message: text });
+    } catch {
+      // cancelled
+    }
+  };
 
   return (
     <ScrollView
@@ -30,6 +50,15 @@ export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
 
         {recentlyPlayedTracks.length > 0 && (
           <View style={styles.actions}>
+            <Pressable
+              onPress={() => setShowWrapped((prev) => !prev)}
+              style={[
+                styles.clearBtn,
+                Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
+              ]}
+            >
+              <Text style={styles.clearBtnText}>{showWrapped ? 'Hide Wrapped' : 'Viya Wrapped'}</Text>
+            </Pressable>
             <Pressable
               onPress={() => playTrack(recentlyPlayedTracks[0], recentlyPlayedTracks)}
               style={[
@@ -52,6 +81,36 @@ export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
           </View>
         )}
       </View>
+
+      {showWrapped && (
+        <View
+          style={{
+            backgroundColor: COLORS.bgElevated,
+            borderRadius: RADII.md,
+            padding: SPACING.md,
+            marginBottom: SPACING.md,
+            gap: SPACING.xs,
+            borderWidth: 1,
+            borderColor: COLORS.borderSubtle,
+          }}
+        >
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={[styles.title, { fontSize: 18 }]}>Viya Wrapped</Text>
+            <Pressable onPress={() => void handleShareWrapped()} style={styles.clearBtn}>
+              <Text style={styles.clearBtnText}>Share</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.subtitle}>
+            {wrappedStats.totalPlays} plays • {Math.round(wrappedStats.totalDurationSec / 60)} min •{' '}
+            {wrappedStats.uniqueArtistsCount} artists
+          </Text>
+          {wrappedStats.insights.map((line, i) => (
+            <Text key={`insight-${i}`} style={{ ...TYPOGRAPHY.bodySmall, color: COLORS.textPrimary }}>
+              • {line}
+            </Text>
+          ))}
+        </View>
+      )}
 
       {recentlyPlayedTracks.length === 0 ? (
         <View style={styles.emptyCard}>

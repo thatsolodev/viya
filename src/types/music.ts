@@ -67,6 +67,14 @@ export interface ListeningRecord {
   recentPlays: number;
 }
 
+export interface PlaylistActivityItem {
+  id: string;
+  actor: string;
+  action: 'added' | 'removed' | 'reordered' | 'collab-enabled';
+  trackTitle?: string;
+  at: number;
+}
+
 export interface Playlist {
   id: string;
   title: string;
@@ -78,6 +86,10 @@ export interface Playlist {
   savesCount: string;
   isPinned?: boolean;
   category: 'made-for-you' | 'editorial' | 'user';
+  isCollaborative?: boolean;
+  inviteCode?: string;
+  contributors?: string[];
+  activityLog?: PlaylistActivityItem[];
 }
 
 export type AppRoute =

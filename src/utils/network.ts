@@ -5,10 +5,21 @@ const DEFAULT_TIMEOUT_MS = 12_000;
 
 export function getProxyBaseUrl(): string {
   const configured = process.env.EXPO_PUBLIC_PROXY_URL;
-  return (configured && configured.trim() ? configured.trim() : DEFAULT_PROXY_URL).replace(
-    /\/+$/,
-    ''
-  );
+  if (configured && configured.trim()) {
+    return configured.trim().replace(/\/+$/, '');
+  }
+  if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    window.location &&
+    (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost') &&
+    window.location.port !== '8081' &&
+    window.location.port !== '8082' &&
+    window.location.port !== '19006'
+  ) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return DEFAULT_PROXY_URL;
 }
 
 export function getInnerTubeBase(): string {

@@ -21,9 +21,12 @@ export const LyricsScreen: React.FC<LyricsScreenProps> = ({ isDesktop }) => {
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    setLyricsResult(null);
     lineYRef.current = {};
+    Promise.resolve().then(() => {
+      if (!active) return;
+      setLoading(true);
+      setLyricsResult(null);
+    });
 
     fetchLyricsFromMeldSources(
       currentTrack.id,

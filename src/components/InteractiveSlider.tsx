@@ -48,9 +48,12 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
 
   const clamped = clamp01(value);
   const displayRatio = dragRatio !== null ? dragRatio : clamped;
-  valueRef.current = clamped;
-  onChangeRef.current = onChange;
-  stepRef.current = step;
+
+  useEffect(() => {
+    valueRef.current = clamped;
+    onChangeRef.current = onChange;
+    stepRef.current = step;
+  }, [clamped, onChange, step]);
 
   const onLayout = (e: LayoutChangeEvent) => {
     widthRef.current = e.nativeEvent.layout.width;
@@ -163,7 +166,9 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
     };
   }, []);
 
-  const panResponder = useRef(
+  // PanResponder.create stores gesture callbacks for touch events and does not invoke them during render.
+  // eslint-disable-next-line react-hooks/refs
+  const [panResponder] = useState(() =>
     PanResponder.create({
       onStartShouldSetPanResponder: () => Platform.OS !== 'web',
       onStartShouldSetPanResponderCapture: () => Platform.OS !== 'web',
@@ -196,7 +201,7 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
         onChangeRef.current(dragRatioRef.current);
       },
     })
-  ).current;
+  );
 
   const handlePress = (evt: GestureResponderEvent) => {
     if (Platform.OS === 'web') {

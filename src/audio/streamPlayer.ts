@@ -232,7 +232,9 @@ class StreamAudioPlayer {
         }
       });
       el.addEventListener('ended', () => {
-        this.callbacks?.onEnded();
+        if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI) {
+          this.callbacks?.onEnded();
+        }
       });
       el.addEventListener('error', () => {
         if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI) {

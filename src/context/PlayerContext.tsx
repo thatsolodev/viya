@@ -2,6 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, Platform } from 'react-native';
 import { LIKED_PLAYLIST_TEMPLATE } from '../data/catalog';
 import { readPersisted, readWebSync, removePersisted, writePersisted } from '../utils/storage';
+import { computeNextQueueState, shuffleQueueTail } from './queueUtils';
+import { savePlaybackState } from './playerPersistence';
+import { SmartPlaylist, buildSmartPlaylists } from '../services/smartPlaylistService';
+import { ViyaWrappedStats, computeViyaWrapped } from '../services/wrappedService';
+import { randomToken } from '../utils/crypto';
 import { Album, AppRoute, AppSettings, Artist, JamSession, ListeningRecord, Playlist, RepeatMode, Track } from '../types/music';
 import { streamPlayer } from '../audio/streamPlayer';
 import { ytIframePlayer } from '../audio/ytIframePlayer';
@@ -12,7 +17,16 @@ import {
   resolveTrackToYouTube,
 } from '../services/youtubeMusicService';
 import { fetchSaavnStreamForTrack } from '../services/saavnService';
-import { pollJamMessages, publishJamMessage } from '../services/jamService';
+import {
+  JamMessage,
+  JamReplayGuard,
+  createJamReplayGuard,
+  generateJamRoomCode,
+  isValidJamCode,
+  normalizeJamCode,
+  pollJamMessages,
+  publishJamMessage,
+} from '../services/jamService';
 import {
   SpotifySearchResults,
   discoverSpotifyCatalog,
@@ -102,6 +116,14 @@ interface PlayerContextValue {
   sleepEndTime: number | null;
   sleepRemainingMin: number | null;
   setSleepTimer: (minutes: number | null) => void;
+  stopAfterCurrent: boolean;
+  toggleStopAfterCurrent: () => void;
+  skippedTrackIds: string[];
+  wrappedStats: ViyaWrappedStats;
+  smartPlaylists: SmartPlaylist[];
+  enablePlaylistCollaboration: (playlistId: string) => string | null;
+  reorderPlaylistTracks: (playlistId: string, fromIdx: number, toIdx: number) => void;
+  createAiPlaylist: (title: string, tracks: Track[]) => Playlist;
   notice: string | null;
   notify: (message: string) => void;
 
@@ -298,8 +320,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [isJamModalOpen, setJamModalOpen] = useState(false);
   const [sleepEndTime, setSleepEndTime] = useState<number | null>(null);
   const [sleepNow, setSleepNow] = useState(() => Date.now());
+  const [stopAfterCurrent, setStopAfterCurrent] = useState(false);
+  const stopAfterCurrentRef = useRef(false);
+  useEffect(() => {
+    stopAfterCurrentRef.current = stopAfterCurrent;
+  }, [stopAfterCurrent]);
+  const [skippedTrackIds, setSkippedTrackIds] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const positionSecRef = useRef(0);
 
   const notify = useCallback((message: string) => {
     setNotice(message);
@@ -409,13 +438,15 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   // Ensure persisted recently played tracks (and their albums/artists) are available in catalog
   useEffect(() => {
     if (recentlyPlayedTracks.length > 0) {
-      setCatalogTracks((prev) => mergeById(prev, recentlyPlayedTracks));
-      setCatalogAlbums((prev) =>
-        mergeIfMissing(prev, deriveAlbumsFromTracks(recentlyPlayedTracks))
-      );
-      setCatalogArtists((prev) =>
-        mergeIfMissing(prev, deriveArtistsFromTracks(recentlyPlayedTracks))
-      );
+      Promise.resolve().then(() => {
+        setCatalogTracks((prev) => mergeById(prev, recentlyPlayedTracks));
+        setCatalogAlbums((prev) =>
+          mergeIfMissing(prev, deriveAlbumsFromTracks(recentlyPlayedTracks))
+        );
+        setCatalogArtists((prev) =>
+          mergeIfMissing(prev, deriveArtistsFromTracks(recentlyPlayedTracks))
+        );
+      });
     }
   }, []);
 
@@ -536,7 +567,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   // Initial Spotify discovery on mount — replaces placeholder catalog
   useEffect(() => {
     let active = true;
-    setIsCatalogLoading(true);
+    Promise.resolve().then(() => {
+      if (active) setIsCatalogLoading(true);
+    });
     discoverSpotifyCatalog(preferredLanguages)
       .then((res) => {
         if (!active) return;
@@ -794,7 +827,6 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   const fallbackStreamsRef = useRef<ResolvedAudioCandidate[]>([]);
   const triedYoutubeFallbackRef = useRef(false);
   const currentTrackRef = useRef<Track>(FALLBACK_TRACK);
-  currentTrackRef.current = currentTrack;
   const loadedTrackKeyRef = useRef<string | null>(null);
   const activeEngineRef = useRef<'stream' | 'yt' | null>(null);
   const nativePlayingSyncRef = useRef<boolean | null>(null);
@@ -808,17 +840,28 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     match: TrackMatchRecord | null;
   }>>(new Map());
   const consecutiveErrorSkipsRef = useRef(0);
-  const positionSecRef = useRef(0);
-  positionSecRef.current = positionSec;
   const effectiveVolumeRef = useRef(effectiveVolume);
-  effectiveVolumeRef.current = effectiveVolume;
   const isPlayingRef = useRef(isPlaying);
-  isPlayingRef.current = isPlaying;
-  const jamClientIdRef = useRef(`viya-${Math.random().toString(36).slice(2, 10)}`);
+  const shuffleRef = useRef(shuffle);
+  useEffect(() => {
+    currentTrackRef.current = currentTrack;
+    positionSecRef.current = positionSec;
+    effectiveVolumeRef.current = effectiveVolume;
+    isPlayingRef.current = isPlaying;
+    shuffleRef.current = shuffle;
+  }, [currentTrack, positionSec, effectiveVolume, isPlaying, shuffle]);
+  const [jamClientId] = useState(() => `viya-${Math.random().toString(36).slice(2, 10)}`);
+  const jamClientIdRef = useRef(jamClientId);
   const jamPeersRef = useRef<Set<string>>(new Set());
   const jamLastTimeRef = useRef<number | 'all'>('all');
   const jamLocalPausedRef = useRef(false);
   const jamLastRemotePlayingRef = useRef<boolean | null>(null);
+  const jamSeqRef = useRef(0);
+  const jamReplayGuardRef = useRef<JamReplayGuard>(createJamReplayGuard());
+  const nextJamSeq = () => {
+    jamSeqRef.current += 1;
+    return jamSeqRef.current;
+  };
 
   // Configure native background audio mode and request Android notification permission on launch
   useEffect(() => {
@@ -838,9 +881,21 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         setResolvedDurationSec(dur);
       },
       onEnded: () => {
+        if (stopAfterCurrentRef.current) {
+          stopAfterCurrentRef.current = false;
+          setStopAfterCurrent(false);
+          setIsPlaying(false);
+          return;
+        }
         nextTrackRef.current();
       },
       onNext: () => {
+        if (stopAfterCurrentRef.current) {
+          stopAfterCurrentRef.current = false;
+          setStopAfterCurrent(false);
+          setIsPlaying(false);
+          return;
+        }
         nextTrackRef.current();
       },
       onPrevious: () => {
@@ -875,8 +930,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           return;
         }
 
-        // 2. If Saavn failed before YouTube was tried on native, resolve YouTube candidates now
-        if (Platform.OS !== 'web' && !triedYoutubeFallbackRef.current) {
+        // 2. If Saavn failed before YouTube was tried, resolve YouTube candidates now
+        if (!triedYoutubeFallbackRef.current) {
           triedYoutubeFallbackRef.current = true;
           void (async () => {
             try {
@@ -1028,7 +1083,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         }
         void (async () => {
           try {
-            if (Platform.OS !== 'web' && currentAudioFormat !== 'opus') {
+            if (currentAudioFormat !== 'opus') {
               const saavnUrl = await fetchSaavnStreamForTrack(upcoming, settings.audioQuality);
               if (saavnUrl) {
                 if (preloadedNextMapRef.current.size >= 5) {
@@ -1119,8 +1174,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       try {
         const resumeAt = positionSecRef.current;
 
-        // On native Android/iOS, try direct Saavn AAC stream first unless user explicitly requested Opus
-        if (Platform.OS !== 'web' && (settings.audioFormat || 'auto') !== 'opus') {
+        // Try direct Saavn AAC stream first (on Android/iOS directly, and on PC/Web via local proxy) unless Opus is selected
+        if ((settings.audioFormat || 'auto') !== 'opus') {
           const saavnUrl = await fetchSaavnStreamForTrack(currentTrack, settings.audioQuality);
           if (cancelled) return;
           if (
@@ -1323,34 +1378,34 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     if (currentTrack.id === FALLBACK_TRACK.id || queue.length === 0) return;
     const remaining = queue.length - 1 - currentIndex;
     if (remaining <= 2) {
-      refillEndlessQueue(currentTrack);
+      const t = setTimeout(() => {
+        refillEndlessQueue(currentTrack);
+      }, 0);
+      return () => clearTimeout(t);
     }
   }, [queue.length, currentIndex, currentTrack, refillEndlessQueue]);
 
   const nextTrack = useCallback(() => {
-    if (repeatMode === 'one') {
+    const decision = computeNextQueueState({
+      queue,
+      currentIndex,
+      repeatMode,
+      shuffle,
+    });
+    if (decision.action === 'repeat_one') {
       setPositionSec(0);
       setIsPlaying(true);
       return;
     }
-
-    if (currentIndex + 1 < queue.length) {
-      setCurrentIndex((prevIdx) => prevIdx + 1);
+    if (decision.action === 'advance') {
+      setCurrentIndex(decision.nextIndex);
       setPositionSec(0);
       setIsPlaying(true);
       return;
     }
-
-    if (repeatMode === 'all') {
-      if (shuffle && queue.length > 1) {
-        setQueue((prev) => {
-          const rest = [...prev];
-          for (let i = rest.length - 1; i > 0; i -= 1) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [rest[i], rest[j]] = [rest[j], rest[i]];
-          }
-          return rest;
-        });
+    if (decision.action === 'wrap') {
+      if (decision.nextQueue !== queue) {
+        setQueue(decision.nextQueue);
       }
       setCurrentIndex(0);
       setPositionSec(0);
@@ -1373,7 +1428,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     }
   }, [queue, currentIndex, repeatMode, shuffle, catalogTracks, currentTrack, refillEndlessQueue]);
 
-  nextTrackRef.current = nextTrack;
+  useEffect(() => {
+    nextTrackRef.current = nextTrack;
+  }, [nextTrack]);
 
   useEffect(() => {
     if (!isPlaying || streamActive) return;
@@ -1391,7 +1448,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
 
   useEffect(() => {
     if (!sleepEndTime) return;
-    setSleepNow(Date.now());
+    Promise.resolve().then(() => setSleepNow(Date.now()));
     const timer = setInterval(() => {
       const now = Date.now();
       setSleepNow(now);
@@ -1435,7 +1492,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     });
     setPositionSec(0);
   }, [positionSec, queue]);
-  prevTrackRef.current = prevTrack;
+  useEffect(() => {
+    prevTrackRef.current = prevTrack;
+  }, [prevTrack]);
 
   const playTrack = useCallback(
     (track: Track, collectionTracks?: Track[], options?: { keepRadio?: boolean }) => {
@@ -1567,65 +1626,81 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   );
 
   const startAudioJam = useCallback(() => {
-    const code = String(Math.floor(100000 + Math.random() * 900000));
+    const code = generateJamRoomCode();
     jamPeersRef.current.clear();
     jamLastTimeRef.current = Math.floor(Date.now() / 1000);
+    jamReplayGuardRef.current = createJamReplayGuard();
+    jamReplayGuardRef.current.authorizedHostId = jamClientIdRef.current;
     setJamSession({ code, role: 'host', peersCount: 1 });
     notify(`Jam started (${code})`);
     if (currentTrackRef.current.id !== FALLBACK_TRACK.id) {
-      void publishJamMessage(code, {
-        type: 'state',
-        senderId: jamClientIdRef.current,
-        track: currentTrackRef.current,
-        isPlaying: isPlayingRef.current,
-        positionSec: positionSecRef.current,
-        updatedAtMs: Date.now(),
-      });
+      void publishJamMessage(
+        code,
+        {
+          type: 'state',
+          senderId: jamClientIdRef.current,
+          role: 'host',
+          track: currentTrackRef.current,
+          isPlaying: isPlayingRef.current,
+          positionSec: positionSecRef.current,
+          updatedAtMs: Date.now(),
+        },
+        nextJamSeq()
+      );
     }
   }, [notify]);
 
   const joinAudioJam = useCallback(
     (rawCode: string) => {
-      const normalized = rawCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-      if (normalized.length < 4) return false;
+      const normalized = normalizeJamCode(rawCode);
+      if (!isValidJamCode(normalized)) return false;
       jamPeersRef.current.clear();
       jamLastTimeRef.current = 'all';
       jamLocalPausedRef.current = false;
       jamLastRemotePlayingRef.current = null;
+      jamReplayGuardRef.current = createJamReplayGuard();
       setJamSession({ code: normalized, role: 'listener', peersCount: 2 });
       notify(`Joined Jam ${normalized}`);
-      void publishJamMessage(normalized, {
-        type: 'hello',
-        senderId: jamClientIdRef.current,
-      });
+      void publishJamMessage(
+        normalized,
+        {
+          type: 'hello',
+          senderId: jamClientIdRef.current,
+          role: 'listener',
+        },
+        nextJamSeq()
+      );
       return true;
     },
     [notify]
   );
 
   const leaveAudioJam = useCallback(() => {
-    setJamSession((prev) => {
-      if (prev) {
-        void publishJamMessage(prev.code, {
+    const activeJam = jamSession;
+    if (activeJam) {
+      void publishJamMessage(
+        activeJam.code,
+        {
           type: 'leave',
           senderId: jamClientIdRef.current,
-        });
-      }
-      return null;
-    });
+          role: activeJam.role,
+        },
+        nextJamSeq()
+      );
+    }
+    setJamSession(null);
     jamPeersRef.current.clear();
+    jamReplayGuardRef.current = createJamReplayGuard();
     notify('Left Jam');
-  }, [notify]);
+  }, [jamSession, notify]);
 
   const togglePlayPause = useCallback(() => {
     streamPlayer.unlock();
-    setIsPlaying((prev) => {
-      const next = !prev;
-      if (jamSession?.role === 'listener') {
-        jamLocalPausedRef.current = !next;
-      }
-      return next;
-    });
+    const next = !isPlayingRef.current;
+    if (jamSession?.role === 'listener') {
+      jamLocalPausedRef.current = !next;
+    }
+    setIsPlaying(next);
   }, [jamSession?.role]);
 
   const seekTo = useCallback(
@@ -1636,150 +1711,220 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       streamPlayer.seek(clamped);
       ytIframePlayer.seek(clamped);
       if (jamSession?.role === 'host' && currentTrackRef.current.id !== FALLBACK_TRACK.id) {
-        void publishJamMessage(jamSession.code, {
-          type: 'state',
-          senderId: jamClientIdRef.current,
-          track: currentTrackRef.current,
-          isPlaying: isPlayingRef.current,
-          positionSec: clamped,
-          updatedAtMs: Date.now(),
-        });
+        void publishJamMessage(
+          jamSession.code,
+          {
+            type: 'state',
+            senderId: jamClientIdRef.current,
+            role: 'host',
+            track: currentTrackRef.current,
+            isPlaying: isPlayingRef.current,
+            positionSec: clamped,
+            updatedAtMs: Date.now(),
+          },
+          nextJamSeq()
+        );
       }
     },
     [activeDurationSec, jamSession]
   );
 
-  // Real-time Jam sync: host broadcasts track/play/seek state; listener polls & syncs playback
+  // Real-time Jam sync: single-flight polling with AbortController, monotonic cursor & backoff
   useEffect(() => {
     if (!jamSession) return;
     let active = true;
+    const abortController = new AbortController();
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let errorStreak = 0;
 
     if (jamSession.role === 'host') {
       if (currentTrack.id !== FALLBACK_TRACK.id) {
-        void publishJamMessage(jamSession.code, {
-          type: 'state',
-          senderId: jamClientIdRef.current,
-          track: currentTrack,
-          isPlaying,
-          positionSec: positionSecRef.current,
-          updatedAtMs: Date.now(),
-        });
-      }
-
-      const pollTimer = setInterval(async () => {
-        if (!active) return;
-        const { messages, nextSince } = await pollJamMessages(jamSession.code, jamLastTimeRef.current);
-        if (!active) return;
-        jamLastTimeRef.current = nextSince;
-        let shouldBroadcast = false;
-        let peersChanged = false;
-        for (const msg of messages) {
-          if (msg.senderId === jamClientIdRef.current) continue;
-          if (msg.type === 'hello') {
-            if (!jamPeersRef.current.has(msg.senderId)) {
-              jamPeersRef.current.add(msg.senderId);
-              peersChanged = true;
-            }
-            shouldBroadcast = true;
-          } else if (msg.type === 'leave') {
-            if (jamPeersRef.current.delete(msg.senderId)) {
-              peersChanged = true;
-            }
-          }
-        }
-        if (peersChanged) {
-          const count = 1 + jamPeersRef.current.size;
-          setJamSession((prev) => (prev ? { ...prev, peersCount: count } : prev));
-        }
-        if (shouldBroadcast && currentTrackRef.current.id !== FALLBACK_TRACK.id) {
-          void publishJamMessage(jamSession.code, {
+        void publishJamMessage(
+          jamSession.code,
+          {
             type: 'state',
             senderId: jamClientIdRef.current,
-            track: currentTrackRef.current,
-            isPlaying: isPlayingRef.current,
+            role: 'host',
+            track: currentTrack,
+            isPlaying,
             positionSec: positionSecRef.current,
             updatedAtMs: Date.now(),
-          });
-        }
-      }, 900);
+          },
+          nextJamSeq(),
+          abortController.signal
+        );
+      }
+
+      const scheduleHostPoll = (delayMs: number) => {
+        if (!active) return;
+        pollTimer = setTimeout(async () => {
+          if (!active || inFlight) return;
+          inFlight = true;
+          try {
+            const { messages, nextSince, ok } = await pollJamMessages(
+              jamSession.code,
+              jamLastTimeRef.current,
+              jamReplayGuardRef.current,
+              abortController.signal
+            );
+            if (!active) return;
+            if (typeof jamLastTimeRef.current !== 'number' || nextSince > jamLastTimeRef.current) {
+              jamLastTimeRef.current = nextSince;
+            }
+            errorStreak = ok ? 0 : Math.min(errorStreak + 1, 4);
+
+            let shouldBroadcast = false;
+            let peersChanged = false;
+            for (const msg of messages) {
+              if (msg.senderId === jamClientIdRef.current) continue;
+              if (msg.type === 'hello') {
+                if (!jamPeersRef.current.has(msg.senderId)) {
+                  jamPeersRef.current.add(msg.senderId);
+                  peersChanged = true;
+                }
+                shouldBroadcast = true;
+              } else if (msg.type === 'leave') {
+                if (jamPeersRef.current.delete(msg.senderId)) {
+                  peersChanged = true;
+                }
+              }
+            }
+            if (peersChanged) {
+              const count = 1 + jamPeersRef.current.size;
+              setJamSession((prev) => (prev ? { ...prev, peersCount: count } : prev));
+            }
+            if (shouldBroadcast && currentTrackRef.current.id !== FALLBACK_TRACK.id) {
+              void publishJamMessage(
+                jamSession.code,
+                {
+                  type: 'state',
+                  senderId: jamClientIdRef.current,
+                  role: 'host',
+                  track: currentTrackRef.current,
+                  isPlaying: isPlayingRef.current,
+                  positionSec: positionSecRef.current,
+                  updatedAtMs: Date.now(),
+                },
+                nextJamSeq(),
+                abortController.signal
+              );
+            }
+          } finally {
+            inFlight = false;
+            const nextDelay = errorStreak > 0 ? Math.min(5000, 900 * 2 ** errorStreak) : 900;
+            scheduleHostPoll(nextDelay);
+          }
+        }, delayMs);
+      };
+
+      scheduleHostPoll(900);
 
       const heartbeatTimer = setInterval(() => {
         if (!active || !isPlayingRef.current || currentTrackRef.current.id === FALLBACK_TRACK.id) return;
-        void publishJamMessage(jamSession.code, {
-          type: 'state',
-          senderId: jamClientIdRef.current,
-          track: currentTrackRef.current,
-          isPlaying: true,
-          positionSec: positionSecRef.current,
-          updatedAtMs: Date.now(),
-        });
+        void publishJamMessage(
+          jamSession.code,
+          {
+            type: 'state',
+            senderId: jamClientIdRef.current,
+            role: 'host',
+            track: currentTrackRef.current,
+            isPlaying: true,
+            positionSec: positionSecRef.current,
+            updatedAtMs: Date.now(),
+          },
+          nextJamSeq(),
+          abortController.signal
+        );
       }, 4000);
 
       return () => {
         active = false;
-        clearInterval(pollTimer);
+        abortController.abort();
+        if (pollTimer) clearTimeout(pollTimer);
         clearInterval(heartbeatTimer);
       };
     }
 
-    // Listener role: poll host state at 650ms and sync track, play/pause, and position
-    const listenerTimer = setInterval(async () => {
+    // Listener role: single-flight poll with backoff & latency compensation
+    const scheduleListenerPoll = (delayMs: number) => {
       if (!active) return;
-      const { messages, nextSince } = await pollJamMessages(jamSession.code, jamLastTimeRef.current);
-      if (!active) return;
-      jamLastTimeRef.current = nextSince;
+      pollTimer = setTimeout(async () => {
+        if (!active || inFlight) return;
+        inFlight = true;
+        try {
+          const { messages, nextSince, ok } = await pollJamMessages(
+            jamSession.code,
+            jamLastTimeRef.current,
+            jamReplayGuardRef.current,
+            abortController.signal
+          );
+          if (!active) return;
+          if (typeof jamLastTimeRef.current !== 'number' || nextSince > jamLastTimeRef.current) {
+            jamLastTimeRef.current = nextSince;
+          }
+          errorStreak = ok ? 0 : Math.min(errorStreak + 1, 4);
 
-      let latestState: Extract<import('../services/jamService').JamMessage, { type: 'state' }> | null = null;
-      for (const msg of messages) {
-        if (msg.senderId !== jamClientIdRef.current && msg.type === 'state') {
-          latestState = msg;
+          let latestState: Extract<JamMessage, { type: 'state' }> | null = null;
+          for (const msg of messages) {
+            if (msg.senderId !== jamClientIdRef.current && msg.type === 'state') {
+              latestState = msg;
+            }
+          }
+          if (latestState && latestState.track) {
+            const driftSec = latestState.isPlaying
+              ? Math.max(0, (Date.now() - latestState.updatedAtMs) / 1000) + 0.35
+              : 0;
+            const targetPos = Math.max(0, Math.floor(latestState.positionSec + driftSec));
+
+            if (latestState.track.id !== currentTrackRef.current.id) {
+              userPlaybackInteractedRef.current = true;
+              jamLocalPausedRef.current = false;
+              jamLastRemotePlayingRef.current = latestState.isPlaying;
+              positionSecRef.current = targetPos;
+              setPositionSec(targetPos);
+              setQueue([latestState.track]);
+              setCurrentIndex(0);
+              setIsPlaying(latestState.isPlaying);
+            } else {
+              const remotePlayingChanged =
+                jamLastRemotePlayingRef.current !== null &&
+                latestState.isPlaying !== jamLastRemotePlayingRef.current;
+              jamLastRemotePlayingRef.current = latestState.isPlaying;
+
+              if (remotePlayingChanged) {
+                jamLocalPausedRef.current = false;
+                setIsPlaying(latestState.isPlaying);
+              } else if (!jamLocalPausedRef.current && latestState.isPlaying !== isPlayingRef.current) {
+                setIsPlaying(latestState.isPlaying);
+              }
+
+              if (
+                !jamLocalPausedRef.current &&
+                latestState.isPlaying &&
+                Math.abs(positionSecRef.current - targetPos) > 1.2
+              ) {
+                positionSecRef.current = targetPos;
+                setPositionSec(targetPos);
+                streamPlayer.seek(targetPos);
+                ytIframePlayer.seek(targetPos);
+              }
+            }
+          }
+        } finally {
+          inFlight = false;
+          const nextDelay = errorStreak > 0 ? Math.min(5000, 650 * 2 ** errorStreak) : 650;
+          scheduleListenerPoll(nextDelay);
         }
-      }
-      if (!latestState || !latestState.track) return;
+      }, delayMs);
+    };
 
-      const driftSec = latestState.isPlaying
-        ? Math.max(0, (Date.now() - latestState.updatedAtMs) / 1000) + 0.35
-        : 0;
-      const targetPos = Math.max(0, Math.floor(latestState.positionSec + driftSec));
-
-      if (latestState.track.id !== currentTrackRef.current.id) {
-        userPlaybackInteractedRef.current = true;
-        jamLocalPausedRef.current = false;
-        jamLastRemotePlayingRef.current = latestState.isPlaying;
-        positionSecRef.current = targetPos;
-        setPositionSec(targetPos);
-        setQueue([latestState.track]);
-        setCurrentIndex(0);
-        setIsPlaying(latestState.isPlaying);
-      } else {
-        const remotePlayingChanged =
-          jamLastRemotePlayingRef.current !== null &&
-          latestState.isPlaying !== jamLastRemotePlayingRef.current;
-        jamLastRemotePlayingRef.current = latestState.isPlaying;
-
-        if (remotePlayingChanged) {
-          jamLocalPausedRef.current = false;
-          setIsPlaying(latestState.isPlaying);
-        } else if (!jamLocalPausedRef.current && latestState.isPlaying !== isPlayingRef.current) {
-          setIsPlaying(latestState.isPlaying);
-        }
-
-        if (
-          !jamLocalPausedRef.current &&
-          latestState.isPlaying &&
-          Math.abs(positionSecRef.current - targetPos) > 1.2
-        ) {
-          positionSecRef.current = targetPos;
-          setPositionSec(targetPos);
-          streamPlayer.seek(targetPos);
-          ytIframePlayer.seek(targetPos);
-        }
-      }
-    }, 650);
+    scheduleListenerPoll(300);
 
     return () => {
       active = false;
-      clearInterval(listenerTimer);
+      abortController.abort();
+      if (pollTimer) clearTimeout(pollTimer);
     };
   }, [jamSession?.code, jamSession?.role, currentTrack.id, isPlaying]);
 
@@ -1796,22 +1941,11 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   }, []);
 
   const toggleShuffle = useCallback(() => {
-    setShuffle((prev) => {
-      const next = !prev;
-      if (next) {
-        setQueue((prevQueue) => {
-          if (prevQueue.length <= currentIndex + 2) return prevQueue;
-          const head = prevQueue.slice(0, currentIndex + 1);
-          const tail = prevQueue.slice(currentIndex + 1);
-          for (let i = tail.length - 1; i > 0; i -= 1) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [tail[i], tail[j]] = [tail[j], tail[i]];
-          }
-          return [...head, ...tail];
-        });
-      }
-      return next;
-    });
+    const next = !shuffleRef.current;
+    setShuffle(next);
+    if (next) {
+      setQueue((prevQueue) => shuffleQueueTail(prevQueue, currentIndex));
+    }
   }, [currentIndex]);
 
   const cycleRepeatMode = useCallback(() => {
@@ -2023,6 +2157,137 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     });
   }, []);
 
+  const toggleStopAfterCurrent = useCallback(() => {
+    const next = !stopAfterCurrentRef.current;
+    stopAfterCurrentRef.current = next;
+    setStopAfterCurrent(next);
+    notify(next ? 'Will stop after current track' : 'Stop after current track off');
+  }, [notify]);
+
+  const enablePlaylistCollaboration = useCallback(
+    (playlistId: string): string | null => {
+      let generatedCode: string | null = null;
+      setUserPlaylists((prev) => {
+        const next = prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          const code = pl.inviteCode || randomToken(8);
+          generatedCode = code;
+          const contributors = pl.contributors?.length ? pl.contributors : ['You'];
+          const log = pl.activityLog || [];
+          return {
+            ...pl,
+            isCollaborative: true,
+            inviteCode: code,
+            contributors,
+            activityLog: [
+              {
+                id: `act-${Date.now()}`,
+                actor: 'You',
+                action: 'collab-enabled' as const,
+                at: Date.now(),
+              },
+              ...log,
+            ].slice(0, 30),
+          };
+        });
+        persistUserPlaylists(next);
+        return next;
+      });
+      if (generatedCode) {
+        notify(`Collaboration enabled (${generatedCode})`);
+      }
+      return generatedCode;
+    },
+    [persistUserPlaylists, notify]
+  );
+
+  const reorderPlaylistTracks = useCallback(
+    (playlistId: string, fromIdx: number, toIdx: number) => {
+      setUserPlaylists((prev) => {
+        const next = prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          if (
+            fromIdx < 0 ||
+            toIdx < 0 ||
+            fromIdx >= pl.trackIds.length ||
+            toIdx >= pl.trackIds.length ||
+            fromIdx === toIdx
+          ) {
+            return pl;
+          }
+          const ids = [...pl.trackIds];
+          const [moved] = ids.splice(fromIdx, 1);
+          ids.splice(toIdx, 0, moved);
+          const movedTrack = catalogTracks.find((t) => t.id === moved);
+          return {
+            ...pl,
+            trackIds: ids,
+            activityLog: [
+              {
+                id: `act-${Date.now()}`,
+                actor: 'You',
+                action: 'reordered' as const,
+                trackTitle: movedTrack?.title,
+                at: Date.now(),
+              },
+              ...(pl.activityLog || []),
+            ].slice(0, 30),
+          };
+        });
+        persistUserPlaylists(next);
+        return next;
+      });
+    },
+    [catalogTracks, persistUserPlaylists]
+  );
+
+  const createAiPlaylist = useCallback(
+    (title: string, tracks: Track[]): Playlist => {
+      const cleanTitle = title.trim() || 'AI Mix';
+      const newPlaylist: Playlist = {
+        id: `ai-pl-${Date.now()}`,
+        title: cleanTitle,
+        description: 'Generated by Viya AI Music Assistant',
+        creator: 'Viya AI',
+        artworkUrl: tracks[0]?.artworkUrl || '',
+        accentColor: tracks[0]?.accentColor || '#5B4B8A',
+        trackIds: tracks.map((t) => t.id),
+        savesCount: '1',
+        category: 'user',
+      };
+      if (tracks.length > 0) {
+        setCatalogTracks((prev) => mergeById(prev, tracks));
+      }
+      setUserPlaylists((prev) => {
+        const next = [newPlaylist, ...prev];
+        persistUserPlaylists(next);
+        return next;
+      });
+      setCatalogPlaylists((prev) => [prev[0], newPlaylist, ...prev.slice(1)]);
+      notify(`Saved "${cleanTitle}" (${tracks.length} tracks)`);
+      return newPlaylist;
+    },
+    [persistUserPlaylists, notify]
+  );
+
+  const wrappedStats = useMemo(
+    () => computeViyaWrapped(listeningHistory, catalogTracks, catalogArtists),
+    [listeningHistory, catalogTracks, catalogArtists]
+  );
+
+  const smartPlaylists = useMemo(
+    () =>
+      buildSmartPlaylists({
+        catalogTracks,
+        catalogArtists,
+        recentTracks: recentlyPlayedTracks,
+        listeningHistory,
+        likedTrackIds,
+        followedArtistIds,
+      }),
+    [catalogTracks, catalogArtists, recentlyPlayedTracks, listeningHistory, likedTrackIds, followedArtistIds]
+  );
+
   const upNext = useMemo(() => queue.slice(currentIndex + 1), [queue, currentIndex]);
 
   const getTrackById = useCallback(
@@ -2105,6 +2370,14 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     sleepEndTime,
     sleepRemainingMin,
     setSleepTimer,
+    stopAfterCurrent,
+    toggleStopAfterCurrent,
+    skippedTrackIds,
+    wrappedStats,
+    smartPlaylists,
+    enablePlaylistCollaboration,
+    reorderPlaylistTracks,
+    createAiPlaylist,
     notice,
     notify,
     playTrack,

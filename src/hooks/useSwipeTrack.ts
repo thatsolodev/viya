@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Animated, PanResponder, Platform } from 'react-native';
 
 interface UseSwipeTrackOptions {
@@ -12,22 +12,18 @@ interface UseSwipeTrackOptions {
  * for skipping to next (swipe left) or previous (swipe right) tracks.
  */
 export function useSwipeTrack({ onNext, onPrev, threshold = 55 }: UseSwipeTrackOptions) {
-  const translateX = useRef(new Animated.Value(0)).current;
+  const [translateX] = useState(() => new Animated.Value(0));
   const onNextRef = useRef(onNext);
   const onPrevRef = useRef(onPrev);
-  onNextRef.current = onNext;
-  onPrevRef.current = onPrev;
 
-  const resetPosition = () => {
-    Animated.spring(translateX, {
-      toValue: 0,
-      useNativeDriver: Platform.OS !== 'web',
-      tension: 120,
-      friction: 14,
-    }).start();
-  };
+  useEffect(() => {
+    onNextRef.current = onNext;
+    onPrevRef.current = onPrev;
+  }, [onNext, onPrev]);
 
-  const panResponder = useRef(
+  // PanResponder.create stores gesture callbacks for touch events and does not invoke them during render.
+  // eslint-disable-next-line react-hooks/refs
+  const [panResponder] = useState(() =>
     PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, g) =>
         Platform.OS !== 'web' &&
@@ -47,13 +43,23 @@ export function useSwipeTrack({ onNext, onPrev, threshold = 55 }: UseSwipeTrackO
         } else if (g.dx > threshold || g.vx > 0.55) {
           onPrevRef.current();
         }
-        resetPosition();
+        Animated.spring(translateX, {
+          toValue: 0,
+          useNativeDriver: Platform.OS !== 'web',
+          tension: 120,
+          friction: 14,
+        }).start();
       },
       onPanResponderTerminate: () => {
-        resetPosition();
+        Animated.spring(translateX, {
+          toValue: 0,
+          useNativeDriver: Platform.OS !== 'web',
+          tension: 120,
+          friction: 14,
+        }).start();
       },
     })
-  ).current;
+  );
 
   return {
     translateX,
