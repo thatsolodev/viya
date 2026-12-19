@@ -1,9 +1,88 @@
-import React from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  FlatList,
+  PanResponder,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
 import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { TrackRow } from '../components/TrackRow';
+
+interface SwipeableQueueRowProps {
+  onRemove: () => void;
+  children: React.ReactNode;
+}
+
+const SwipeableQueueRow: React.FC<SwipeableQueueRowProps> = ({ onRemove, children }) => {
+  const [translateX] = useState(() => new Animated.Value(0));
+  const onRemoveRef = useRef(onRemove);
+  useEffect(() => {
+    onRemoveRef.current = onRemove;
+  }, [onRemove]);
+
+  // PanResponder.create stores gesture callbacks for touch events and does not invoke them during render.
+  // eslint-disable-next-line react-hooks/refs
+  const [panResponder] = useState(() =>
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_evt, g) =>
+        Platform.OS !== 'web' && g.dx > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.3,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: (_evt, g) => {
+        if (g.dx > 0) {
+          translateX.setValue(Math.min(180, g.dx));
+        }
+      },
+      onPanResponderRelease: (_evt, g) => {
+        if (g.dx > 85 || g.vx > 0.65) {
+          Animated.timing(translateX, {
+            toValue: 320,
+            duration: 160,
+            useNativeDriver: Platform.OS !== 'web',
+          }).start(() => {
+            onRemoveRef.current();
+          });
+        } else {
+          Animated.spring(translateX, {
+            toValue: 0,
+            useNativeDriver: Platform.OS !== 'web',
+            tension: 120,
+            friction: 14,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(translateX, {
+          toValue: 0,
+          useNativeDriver: Platform.OS !== 'web',
+          tension: 120,
+          friction: 14,
+        }).start();
+      },
+    })
+  );
+
+  return (
+    <View style={styles.swipeContainer}>
+      <View style={styles.swipeBg}>
+        <Ionicons name="trash-outline" size={18} color={COLORS.textPrimary} />
+        <Text style={styles.swipeBgText}>Remove</Text>
+      </View>
+      <Animated.View
+        style={[styles.swipeForeground, { transform: [{ translateX }] }]}
+        {...(Platform.OS !== 'web' ? panResponder.panHandlers : {})}
+      >
+        {children}
+      </Animated.View>
+    </View>
+  );
+};
 
 interface QueueScreenProps {
   isDesktop: boolean;
@@ -17,7 +96,9 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
     radioSeed,
     stopRadio,
     playTrack,
+    removeQueueItemAt,
     clearUpNext,
+    notify,
     loadMoreQueue,
     isLoadingMoreQueue,
     stopAfterCurrent,
@@ -90,17 +171,20 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
         </>
       }
       renderItem={({ item: track, index }) => (
-        <View style={styles.queueRowWrap}>
-          <View style={{ flex: 1 }}>
-            <TrackRow
-              track={track}
-              index={index + 1}
-              queueOffset={index}
-              showAlbum={isDesktop}
-              onPlay={() => playTrack(track, queue, { keepRadio: Boolean(radioSeed) })}
-            />
-          </View>
-        </View>
+        <SwipeableQueueRow
+          onRemove={() => {
+            removeQueueItemAt(index);
+            notify(`Removed "${track.title}" from queue`);
+          }}
+        >
+          <TrackRow
+            track={track}
+            index={index + 1}
+            queueOffset={index}
+            showAlbum={isDesktop}
+            onPlay={() => playTrack(track, queue, { keepRadio: Boolean(radioSeed) })}
+          />
+        </SwipeableQueueRow>
       )}
       ListEmptyComponent={
         <View style={styles.emptyBox}>
@@ -204,6 +288,31 @@ const styles = StyleSheet.create({
     ...TYPOGRAPHY.caption,
     color: COLORS.textPrimary,
     fontWeight: '700',
+  },
+  swipeContainer: {
+    position: 'relative',
+    overflow: 'hidden',
+    borderRadius: RADII.xs,
+  },
+  swipeBg: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: COLORS.danger,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: SPACING.md,
+    gap: SPACING.xs,
+  },
+  swipeBgText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textPrimary,
+    fontWeight: '700',
+  },
+  swipeForeground: {
+    backgroundColor: COLORS.bgSurface,
   },
   queueRowWrap: {
     flexDirection: 'row',

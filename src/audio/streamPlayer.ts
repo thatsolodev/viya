@@ -101,16 +101,10 @@ class StreamAudioPlayer {
     }
   }
 
-  private ensureNativePlaylist(sources: Array<{ uri: string; headers?: Record<string, string> }>): AudioPlaylist | null {
+  private createFreshNativePlaylist(
+    sources: Array<{ uri: string; headers?: Record<string, string> }>
+  ): AudioPlaylist | null {
     if (Platform.OS === 'web') return null;
-    if (this.nativePlaylist) {
-      this.nativePlaylist.clear();
-      for (const s of sources) {
-        this.nativePlaylist.add(s);
-      }
-      this.nativePlaylist.volume = this.targetVolume;
-      return this.nativePlaylist;
-    }
 
     const playlist = createAudioPlaylist({
       sources,
@@ -119,9 +113,11 @@ class StreamAudioPlayer {
     });
     playlist.volume = this.targetVolume;
     playlist.addListener('trackChanged', ({ currentIndex }) => {
+      if (this.nativePlaylist !== playlist) return;
       this.handleNativeBoundary(playlist, currentIndex);
     });
     playlist.addListener('playlistStatusUpdate', (status) => {
+      if (this.nativePlaylist !== playlist) return;
       if (status.currentIndex === 2 || status.currentIndex === 0) {
         this.handleNativeBoundary(playlist, status.currentIndex);
         return;
@@ -184,7 +180,6 @@ class StreamAudioPlayer {
       }
       this.lastNativePlaying = status.playing;
     });
-    this.nativePlaylist = playlist;
     return playlist;
   }
 
@@ -276,6 +271,7 @@ class StreamAudioPlayer {
         if (this.nativeLoadNonce !== nonce) return;
         let playlist = this.nativePlaylist;
         if (this.currentUrl !== url || !playlist) {
+          const previousPlaylist = playlist;
           this.currentUrl = url;
           this.lastNativePlaying = null;
           this.handledTrackEnd = false;
@@ -285,21 +281,41 @@ class StreamAudioPlayer {
           this.notifiedDurationForCurrent = false;
           const resolvedHeaders =
             headers || (url.includes('googlevideo.com') ? { 'User-Agent': IOS_YT_USER_AGENT } : undefined);
-          playlist = this.ensureNativePlaylist([
+          playlist = this.createFreshNativePlaylist([
             { uri: SILENT_WAV_DATA_URI },
             resolvedHeaders ? { uri: url, headers: resolvedHeaders } : { uri: url },
             { uri: SILENT_WAV_DATA_URI },
           ]);
           if (!playlist) return;
+          this.nativePlaylist = playlist;
           playlist.skipTo(1);
           if (startSeconds > 0) {
             void playlist.seekTo(startSeconds);
           }
-        } else {
-          this.handledTrackEnd = false;
-          if (startSeconds >= 0) {
-            void playlist.seekTo(startSeconds);
+          playlist.volume = this.targetVolume;
+          playlist.setActiveForLockScreen(true, metadata, {
+            showNextTrack: true,
+            showPreviousTrack: true,
+            showSeekBackward: false,
+            showSeekForward: false,
+            isLiveStream: false,
+          });
+          this.pendingNativePlay = true;
+          playlist.play();
+          if (previousPlaylist && previousPlaylist !== playlist) {
+            try {
+              previousPlaylist.pause();
+              previousPlaylist.clear();
+              previousPlaylist.destroy();
+            } catch {
+              // Ignore teardown errors on previous playlist
+            }
           }
+          return;
+        }
+        this.handledTrackEnd = false;
+        if (startSeconds >= 0) {
+          void playlist.seekTo(startSeconds);
         }
         playlist.volume = this.targetVolume;
         playlist.setActiveForLockScreen(true, metadata, {
