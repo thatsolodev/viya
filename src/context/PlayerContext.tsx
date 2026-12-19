@@ -31,7 +31,7 @@ import {
   resolveTrackToYouTube,
 } from '../services/youtubeMusicService';
 import { fetchSaavnStreamForTrack } from '../services/saavnService';
-import { getCachedTrackStream, rememberTrackStream } from '../services/audioCacheService';
+import { clearSongCache, getCachedTrackIds, getCachedTrackStream, rememberTrackStream } from '../services/audioCacheService';
 import {
   JamMessage,
   JamReplayGuard,
@@ -175,6 +175,8 @@ interface PlayerContextValue {
   recentlyPlayedTrackIds: string[];
   recentlyPlayedTracks: Track[];
   clearRecentlyPlayed: () => void;
+  cachedTrackIds: string[];
+  clearCachedSongs: () => Promise<void>;
 
   // Playlist import
   isImportModalOpen: boolean;
@@ -346,6 +348,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     stopAfterCurrentRef.current = stopAfterCurrent;
   }, [stopAfterCurrent]);
   const [skippedTrackIds, setSkippedTrackIds] = useState<string[]>([]);
+  const [cachedTrackIds, setCachedTrackIds] = useState<string[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [menuTrack, setMenuTrack] = useState<{ track: Track; queueOffset?: number } | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -904,6 +907,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   // Configure native background audio mode and request Android notification permission on launch
   useEffect(() => {
     void streamPlayer.ensureNativeAudioReady();
+    void getCachedTrackIds().then((ids) => {
+      if (ids.length > 0) setCachedTrackIds(ids);
+    });
   }, []);
 
   // Wire real HTML5 / native expo-audio stream player + YouTube IFrame fallback callbacks
@@ -1296,6 +1302,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
             )
           ) {
             rememberTrackStream(currentTrack, settings.audioQuality, currentAudioFormat, saavnUrl);
+            setCachedTrackIds((prev) =>
+              prev.includes(currentTrack.id) ? prev : [currentTrack.id, ...prev].slice(0, 60)
+            );
             loadedTrackKeyRef.current = key;
             activeEngineRef.current = 'stream';
             setStreamActive(true);
@@ -1346,6 +1355,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
               currentAudioFormat,
               firstCandidate.url,
               firstCandidate.headers
+            );
+            setCachedTrackIds((prev) =>
+              prev.includes(currentTrack.id) ? prev : [currentTrack.id, ...prev].slice(0, 60)
             );
             loadedTrackKeyRef.current = key;
             activeEngineRef.current = 'stream';
@@ -2572,6 +2584,12 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     [persistUserPlaylists, notify]
   );
 
+  const clearCachedSongs = useCallback(async () => {
+    await clearSongCache();
+    setCachedTrackIds([]);
+    notify('Song cache cleared');
+  }, [notify]);
+
   const wrappedStats = useMemo(
     () => computeViyaWrapped(listeningHistory, catalogTracks, catalogArtists),
     [listeningHistory, catalogTracks, catalogArtists]
@@ -2716,6 +2734,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     recentlyPlayedTrackIds,
     recentlyPlayedTracks,
     clearRecentlyPlayed,
+    cachedTrackIds,
+    clearCachedSongs,
     isImportModalOpen,
     setImportModalOpen,
     addImportedPlaylist,

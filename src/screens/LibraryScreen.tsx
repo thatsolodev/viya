@@ -7,6 +7,7 @@ import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
 import { SpotifyLibraryIcon } from '../components/SpotifyLibraryIcon';
+import { TrackRow } from '../components/TrackRow';
 
 interface LibraryScreenProps {
   isDesktop: boolean;
@@ -39,6 +40,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isDesktop }) => {
     savedAlbumIds,
     followedArtistIds,
     recentlyPlayedTracks,
+    cachedTrackIds,
+    clearCachedSongs,
     setImportModalOpen,
     settings,
     currentTrack,
@@ -146,6 +149,20 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isDesktop }) => {
     [recentlyPlayedTracks]
   );
 
+  const cachedTracks = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return cachedTrackIds
+      .map(
+        (id) =>
+          catalogTracks.find((t) => t.id === id) ||
+          recentlyPlayedTracks.find((t) => t.id === id)
+      )
+      .filter((t): t is NonNullable<typeof t> => Boolean(t))
+      .filter((t) =>
+        q ? t.title.toLowerCase().includes(q) || t.artistName.toLowerCase().includes(q) : true
+      );
+  }, [cachedTrackIds, catalogTracks, recentlyPlayedTracks, searchText]);
+
   const cycleSort = () => {
     setSort((prev) =>
       prev === 'recent' ? 'alphabetical' : prev === 'alphabetical' ? 'creator' : 'recent'
@@ -193,9 +210,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isDesktop }) => {
           style={styles.filterScroll}
           contentContainerStyle={styles.filterChips}
         >
-          {(['all', 'playlists', 'albums', 'artists'] as LibraryFilter[]).map((key) => {
+          {(['all', 'playlists', 'albums', 'artists', 'cached'] as LibraryFilter[]).map((key) => {
             const active = filter === key;
-            const label = key === 'all' ? 'All' : key.charAt(0).toUpperCase() + key.slice(1);
+            const label = key === 'all' ? 'All' : key === 'cached' ? 'Cached' : key.charAt(0).toUpperCase() + key.slice(1);
             return (
               <Pressable
                 key={key}
@@ -231,7 +248,44 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isDesktop }) => {
       </View>
 
       {/* Library Items */}
-      {items.length === 0 ? (
+      {filter === 'cached' ? (
+        cachedTracks.length === 0 ? (
+          <View style={styles.emptyBox}>
+            <Ionicons name="cloud-offline-outline" size={36} color={COLORS.textMuted} />
+            <Text style={styles.emptyTitle}>No cached songs yet</Text>
+            <Text style={styles.emptySub}>
+              Songs you play are automatically cached for faster replay.
+            </Text>
+          </View>
+        ) : (
+          <View style={{ marginTop: SPACING.sm }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: SPACING.sm }}>
+              <Text style={styles.sectionTitle}>Cached songs ({cachedTracks.length})</Text>
+              <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
+                <Pressable
+                  onPress={() => playTrack(cachedTracks[0], cachedTracks)}
+                  style={styles.sortBtn}
+                >
+                  <Ionicons name="play" size={14} color={COLORS.accent} />
+                  <Text style={[styles.sortText, { color: COLORS.accent }]}>Play all</Text>
+                </Pressable>
+                <Pressable onPress={() => void clearCachedSongs()} style={styles.sortBtn}>
+                  <Text style={styles.sortText}>Clear cache</Text>
+                </Pressable>
+              </View>
+            </View>
+            {cachedTracks.map((t, idx) => (
+              <TrackRow
+                key={`cached-tab-${t.id}-${idx}`}
+                track={t}
+                index={idx}
+                showAlbum={isDesktop}
+                onPlay={() => playTrack(t, cachedTracks)}
+              />
+            ))}
+          </View>
+        )
+      ) : items.length === 0 ? (
         <View style={styles.emptyBox}>
           <SpotifyLibraryIcon size={36} color={COLORS.textMuted} active={false} />
           <Text style={styles.emptyTitle}>Nothing matches your filter</Text>
@@ -306,6 +360,32 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isDesktop }) => {
               </Pressable>
             );
           })}
+        </View>
+      )}
+
+      {/* Cached Songs quick section in All view */}
+      {filter === 'all' && cachedTracks.length > 0 && (
+        <View style={{ marginTop: SPACING.xl }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: SPACING.sm }}>
+            <Text style={styles.sectionTitle}>Cached songs ({cachedTracks.length})</Text>
+            <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
+              <Pressable onPress={() => setFilter('cached')} style={styles.sortBtn}>
+                <Text style={styles.sortText}>See all</Text>
+              </Pressable>
+              <Pressable onPress={() => void clearCachedSongs()} style={styles.sortBtn}>
+                <Text style={styles.sortText}>Clear</Text>
+              </Pressable>
+            </View>
+          </View>
+          {cachedTracks.slice(0, 5).map((t, idx) => (
+            <TrackRow
+              key={`lib-cached-${t.id}-${idx}`}
+              track={t}
+              index={idx}
+              showAlbum={isDesktop}
+              onPlay={() => playTrack(t, cachedTracks)}
+            />
+          ))}
         </View>
       )}
 

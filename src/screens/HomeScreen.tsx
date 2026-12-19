@@ -25,6 +25,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
     moreLikeSection,
     newReleasesForYou,
     finishAlbums,
+    smartPlaylists,
     recentlyPlayedTracks,
     currentTrack,
     isPlaying,
@@ -58,6 +59,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
     () => catalogPlaylists.filter((p) => p.category === 'editorial'),
     [catalogPlaylists]
   );
+
+  const recommendedTracks = useMemo(() => {
+    const recentIds = new Set(recentlyPlayedTracks.map((t) => t.id));
+    const fresh = catalogTracks.filter((t) => !recentIds.has(t.id));
+    const pool = fresh.length >= 6 ? fresh : catalogTracks;
+    if (filter === 'focus') {
+      const focusMatches = pool.filter((t) =>
+        /lofi|lo-fi|chill|ambient|instrumental|piano|acoustic|sleep|study|focus/i.test(
+          `${t.title} ${t.albumTitle}`
+        )
+      );
+      return (focusMatches.length > 0 ? focusMatches : pool).slice(0, 12);
+    }
+    return pool.slice(0, 14);
+  }, [catalogTracks, recentlyPlayedTracks, filter]);
 
   const quickAccessItems = useMemo(() => {
     const items: Array<{
@@ -188,21 +204,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
             </View>
           )}
 
-          {/* Recently Played / Discovery */}
-          {recentlyPlayedTracks.length > 0 && (
+          {/* Recommended for you (Spotify-style fresh picks) */}
+          {recommendedTracks.length > 0 && (
             <>
               <SectionHeader
-                title="Recently played"
-                onSeeAll={() => navigate({ name: 'recent' })}
+                title={filter === 'focus' ? 'Focus & chill picks' : 'Recommended for you'}
+                onSeeAll={() => navigate({ name: 'search' })}
               />
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.horizontalRow}
               >
-                {recentlyPlayedTracks.map((track) => (
+                {recommendedTracks.map((track) => (
                   <MediaCard
-                    key={`recent-${track.id}`}
+                    key={`rec-home-${track.id}`}
                     title={track.title}
                     subtitle={track.artistName}
                     imageUrl={track.artworkUrl}
@@ -214,7 +230,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
                       if (currentTrack.id === track.id) {
                         togglePlayPause();
                       } else {
-                        playTrack(track, recentlyPlayedTracks);
+                        playTrack(track, recommendedTracks);
                       }
                     }}
                   />
@@ -223,41 +239,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
             </>
           )}
 
-          {/* Your Imported & Saved Playlists */}
-          {userPlaylists.length > 0 && (
-            <>
-              <SectionHeader
-                title="Your playlists"
-                onSeeAll={() => navigate({ name: 'library' })}
-              />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.horizontalRow}
-              >
-                {userPlaylists.map((pl) => (
-                  <MediaCard
-                    key={`user-pl-${pl.id}`}
-                    title={pl.title}
-                    subtitle={pl.description}
-                    imageUrl={pl.artworkUrl}
-                    accentColor={pl.accentColor}
-                    width={cardWidth}
-                    isPlaying={isPlaying && pl.trackIds.includes(currentTrack.id)}
-                    onPress={() => navigate({ name: 'playlist', id: pl.id })}
-                    onPlayPress={() =>
-                      pl.trackIds.length > 0
-                        ? playCollection(pl.trackIds, 0)
-                        : navigate({ name: 'playlist', id: pl.id })
-                    }
-                  />
-                ))}
-              </ScrollView>
-            </>
-          )}
-
-          {/* Made For You (Spotify Daily Mixes powered by Meld clustering) */}
-          {filter !== 'focus' && madeForYou.length > 0 && (
+          {/* Made For You (Daily Mixes + Smart Mixes) */}
+          {(madeForYou.length > 0 || smartPlaylists.some((sp) => sp.tracks.length > 0)) && (
             <>
               <SectionHeader title="Made for you" />
               <ScrollView
@@ -282,6 +265,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
                     }
                   />
                 ))}
+                {smartPlaylists
+                  .filter((sp) => sp.tracks.length > 0)
+                  .slice(0, 5)
+                  .map((sp) => (
+                    <MediaCard
+                      key={sp.id}
+                      title={sp.title}
+                      subtitle={sp.subtitle}
+                      imageUrl={sp.tracks[0]?.artworkUrl || ''}
+                      accentColor={sp.tracks[0]?.accentColor || COLORS.accent}
+                      width={cardWidth}
+                      isPlaying={isPlaying && sp.tracks.some((t) => t.id === currentTrack.id)}
+                      onPress={() => playTrack(sp.tracks[0], sp.tracks)}
+                      onPlayPress={() => playTrack(sp.tracks[0], sp.tracks)}
+                    />
+                  ))}
               </ScrollView>
             </>
           )}
@@ -375,6 +374,74 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
                       album.trackIds.length > 0
                         ? playCollection(album.trackIds, 0)
                         : navigate({ name: 'album', id: album.id })
+                    }
+                  />
+                ))}
+              </ScrollView>
+            </>
+          )}
+
+          {/* Recently Played */}
+          {recentlyPlayedTracks.length > 0 && (
+            <>
+              <SectionHeader
+                title="Recently played"
+                onSeeAll={() => navigate({ name: 'recent' })}
+              />
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.horizontalRow}
+              >
+                {recentlyPlayedTracks.map((track) => (
+                  <MediaCard
+                    key={`recent-${track.id}`}
+                    title={track.title}
+                    subtitle={track.artistName}
+                    imageUrl={track.artworkUrl}
+                    accentColor={track.accentColor}
+                    width={cardWidth}
+                    isPlaying={isPlaying && currentTrack.id === track.id}
+                    onPress={() => navigate({ name: 'album', id: track.albumId })}
+                    onPlayPress={() => {
+                      if (currentTrack.id === track.id) {
+                        togglePlayPause();
+                      } else {
+                        playTrack(track, recentlyPlayedTracks);
+                      }
+                    }}
+                  />
+                ))}
+              </ScrollView>
+            </>
+          )}
+
+          {/* Your Imported & Saved Playlists */}
+          {userPlaylists.length > 0 && (
+            <>
+              <SectionHeader
+                title="Your playlists"
+                onSeeAll={() => navigate({ name: 'library' })}
+              />
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.horizontalRow}
+              >
+                {userPlaylists.map((pl) => (
+                  <MediaCard
+                    key={`user-pl-${pl.id}`}
+                    title={pl.title}
+                    subtitle={pl.description}
+                    imageUrl={pl.artworkUrl}
+                    accentColor={pl.accentColor}
+                    width={cardWidth}
+                    isPlaying={isPlaying && pl.trackIds.includes(currentTrack.id)}
+                    onPress={() => navigate({ name: 'playlist', id: pl.id })}
+                    onPlayPress={() =>
+                      pl.trackIds.length > 0
+                        ? playCollection(pl.trackIds, 0)
+                        : navigate({ name: 'playlist', id: pl.id })
                     }
                   />
                 ))}

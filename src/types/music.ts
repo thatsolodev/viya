@@ -1,6 +1,6 @@
 export type RepeatMode = 'off' | 'all' | 'one';
 
-export type LibraryFilter = 'all' | 'playlists' | 'albums' | 'artists';
+export type LibraryFilter = 'all' | 'playlists' | 'albums' | 'artists' | 'cached';
 export type LibrarySort = 'recent' | 'alphabetical' | 'creator';
 export type LibraryViewMode = 'list' | 'grid';
 

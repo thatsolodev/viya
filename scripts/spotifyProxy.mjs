@@ -257,6 +257,45 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 2c. Secure AI Music Assistant endpoint (API keys live only in process.env, never in frontend)
+    if (reqUrl.pathname === '/api/recognize' && req.method === 'POST') {
+      const rawBody = await readBoundedBody(req, 6 * 1024 * 1024);
+      const parsed = JSON.parse(rawBody || '{}');
+      const auddToken = process.env.AUDD_API_TOKEN;
+      if (!auddToken || !parsed.audioBase64) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            unconfigured: true,
+            message: 'Set AUDD_API_TOKEN on the proxy server to enable audio fingerprint recognition.',
+          })
+        );
+        return;
+      }
+      const form = new URLSearchParams();
+      form.set('api_token', auddToken);
+      form.set('audio', String(parsed.audioBase64));
+      form.set('return', 'spotify');
+      const auddRes = await fetch('https://api.audd.io/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+      const auddData = await auddRes.json();
+      const match = auddData?.result;
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(
+        JSON.stringify({
+          title: match?.title || '',
+          artist: match?.artist || '',
+          album: match?.album || '',
+        })
+      );
+      return;
+    }
+
     if (reqUrl.pathname === '/api/ai-music' && req.method === 'POST') {
       const bodyBuf = await readBoundedBody(req);
       const parsed = bodyBuf ? JSON.parse(bodyBuf.toString('utf8')) : {};

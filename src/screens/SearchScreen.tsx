@@ -8,6 +8,7 @@ import { AiMusicResponse, askMusicAssistant } from '../services/aiAssistantServi
 import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
+import { RecognizeSongModal } from '../components/RecognizeSongModal';
 import { TrackRow } from '../components/TrackRow';
 
 interface SearchScreenProps {
@@ -24,6 +25,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
   const [remoteResults, setRemoteResults] = useState<SpotifySearchResults | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AiMusicResponse | null>(null);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [recognizeOpen, setRecognizeOpen] = useState(false);
 
   const {
     catalogTracks,
@@ -164,7 +168,16 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
             <Ionicons name="close-circle" size={ICON_SIZES.md} color={COLORS.textSecondary} />
           </Pressable>
         )}
+        <Pressable
+          onPress={() => setRecognizeOpen(true)}
+          accessibilityLabel="Recognize song with microphone"
+          style={{ paddingLeft: SPACING.xs }}
+        >
+          <Ionicons name="mic-outline" size={ICON_SIZES.md} color={COLORS.accent} />
+        </Pressable>
       </View>
+
+      <RecognizeSongModal visible={recognizeOpen} onClose={() => setRecognizeOpen(false)} />
 
       {/* Browse All when search is empty */}
       {!trimmed && (
@@ -180,14 +193,20 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
               </Pressable>
             ))}
             <Pressable
-              onPress={() => void runAiPrompt('Play something for a late-night drive')}
-              style={[styles.suggestionChip, { borderColor: COLORS.accent }]}
+              onPress={() => setAiPanelOpen((prev) => !prev)}
+              style={[
+                styles.suggestionChip,
+                { borderColor: COLORS.accent },
+                aiPanelOpen && { backgroundColor: COLORS.accentMuted },
+              ]}
             >
-              <Text style={[styles.suggestionText, { color: COLORS.accent }]}>Ask AI</Text>
+              <Text style={[styles.suggestionText, { color: COLORS.accent }]}>
+                {aiPanelOpen ? 'Hide AI' : 'Ask AI'}
+              </Text>
             </Pressable>
           </View>
 
-          {(aiLoading || aiResult) && (
+          {(aiPanelOpen || aiLoading || aiResult) && (
             <View
               style={{
                 marginBottom: SPACING.lg,
@@ -195,6 +214,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
                 borderRadius: RADII.md,
                 padding: SPACING.md,
                 gap: SPACING.sm,
+                borderWidth: 1,
+                borderColor: COLORS.borderSubtle,
               }}
             >
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -203,9 +224,9 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
                   <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
                     <Pressable
                       onPress={() => playTrack(aiResult.tracks[0], aiResult.tracks)}
-                      style={styles.suggestionChip}
+                      style={[styles.suggestionChip, { borderColor: COLORS.accent }]}
                     >
-                      <Text style={styles.suggestionText}>Play all</Text>
+                      <Text style={[styles.suggestionText, { color: COLORS.accent }]}>Play all</Text>
                     </Pressable>
                     <Pressable
                       onPress={() => createAiPlaylist(aiResult.playlistTitle, aiResult.tracks)}
@@ -216,12 +237,66 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
                   </View>
                 )}
               </View>
+
+              <View style={{ flexDirection: 'row', gap: SPACING.xs, alignItems: 'center' }}>
+                <TextInput
+                  value={aiPrompt}
+                  onChangeText={setAiPrompt}
+                  onSubmitEditing={() => void runAiPrompt(aiPrompt)}
+                  placeholder="Ask AI for a mood, vibe, genre, or similar songs…"
+                  placeholderTextColor={COLORS.textSecondary}
+                  style={{
+                    flex: 1,
+                    backgroundColor: COLORS.bgInput,
+                    color: COLORS.textPrimary,
+                    borderRadius: RADII.sm,
+                    paddingHorizontal: SPACING.sm,
+                    paddingVertical: 9,
+                    ...TYPOGRAPHY.bodySmall,
+                  }}
+                />
+                <Pressable
+                  onPress={() => void runAiPrompt(aiPrompt)}
+                  style={{
+                    backgroundColor: COLORS.accent,
+                    borderRadius: RADII.sm,
+                    paddingHorizontal: 14,
+                    paddingVertical: 9,
+                  }}
+                >
+                  <Text style={{ ...TYPOGRAPHY.bodySmall, color: COLORS.textInverse, fontWeight: '700' }}>
+                    Ask
+                  </Text>
+                </Pressable>
+              </View>
+
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SPACING.xs }}>
+                {[
+                  'Late-night drive',
+                  'Coding focus',
+                  'Gym energy',
+                  'Relaxing Hindi indie',
+                  'Similar to current song',
+                ].map((preset) => (
+                  <Pressable
+                    key={preset}
+                    onPress={() => {
+                      setAiPrompt(preset);
+                      void runAiPrompt(preset);
+                    }}
+                    style={styles.suggestionChip}
+                  >
+                    <Text style={styles.suggestionText}>{preset}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+
               {aiLoading ? (
                 <ActivityIndicator color={COLORS.accent} />
-              ) : (
+              ) : aiResult ? (
                 <>
-                  <Text style={styles.emptySubtitle}>{aiResult?.message}</Text>
-                  {aiResult?.tracks.slice(0, 8).map((track, idx) => (
+                  <Text style={styles.emptySubtitle}>{aiResult.message}</Text>
+                  {aiResult.tracks.slice(0, 8).map((track, idx) => (
                     <TrackRow
                       key={`ai-${track.id}-${idx}`}
                       track={track}
@@ -231,7 +306,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
                     />
                   ))}
                 </>
-              )}
+              ) : null}
             </View>
           )}
 

@@ -4,6 +4,7 @@ import type { AudioFormatOption, AudioQualityOption, Track } from '../types/musi
 import { readPersisted, writePersisted } from '../utils/storage';
 
 const STREAM_URL_CACHE_KEY = 'viya_stream_url_cache_v1';
+const CACHED_TRACK_IDS_KEY = 'viya_cached_track_ids_v1';
 const STREAM_URL_TTL_MS = 2 * 60 * 60_000;
 const MAX_URL_CACHE_ENTRIES = 60;
 
@@ -15,6 +16,7 @@ interface CachedStreamEntry {
 }
 
 const memoryStreamCache = new Map<string, CachedStreamEntry>();
+let cachedTrackIdsList: string[] = [];
 let hydrated = false;
 
 export function buildTrackCacheKey(
@@ -28,14 +30,26 @@ export function buildTrackCacheKey(
 async function ensureHydrated(): Promise<void> {
   if (hydrated) return;
   hydrated = true;
-  const saved = await readPersisted<CachedStreamEntry[]>(STREAM_URL_CACHE_KEY);
-  if (!Array.isArray(saved)) return;
-  const now = Date.now();
-  for (const item of saved) {
-    if (item?.key && item?.url && now - item.cachedAt < STREAM_URL_TTL_MS) {
-      memoryStreamCache.set(item.key, item);
+  const [saved, savedIds] = await Promise.all([
+    readPersisted<CachedStreamEntry[]>(STREAM_URL_CACHE_KEY),
+    readPersisted<string[]>(CACHED_TRACK_IDS_KEY),
+  ]);
+  if (Array.isArray(saved)) {
+    const now = Date.now();
+    for (const item of saved) {
+      if (item?.key && item?.url && now - item.cachedAt < STREAM_URL_TTL_MS) {
+        memoryStreamCache.set(item.key, item);
+      }
     }
   }
+  if (Array.isArray(savedIds)) {
+    cachedTrackIdsList = savedIds.filter((id) => typeof id === 'string');
+  }
+}
+
+export async function getCachedTrackIds(): Promise<string[]> {
+  await ensureHydrated();
+  return [...cachedTrackIdsList];
 }
 
 function persistUrlCache(): void {
@@ -86,6 +100,11 @@ export function rememberTrackStream(
     persistUrlCache();
   }
 
+  if (!cachedTrackIdsList.includes(track.id)) {
+    cachedTrackIdsList = [track.id, ...cachedTrackIdsList].slice(0, MAX_URL_CACHE_ENTRIES);
+    writePersisted(CACHED_TRACK_IDS_KEY, cachedTrackIdsList);
+  }
+
   if (Platform.OS === 'android' && !url.includes('/sabr') && !url.includes('.m3u8')) {
     void cacheTrackAudio(key, url, headers || {});
   }
@@ -93,6 +112,8 @@ export function rememberTrackStream(
 
 export async function clearSongCache(): Promise<void> {
   memoryStreamCache.clear();
+  cachedTrackIdsList = [];
   writePersisted(STREAM_URL_CACHE_KEY, []);
+  writePersisted(CACHED_TRACK_IDS_KEY, []);
   await clearNativeAudioCache();
 }
