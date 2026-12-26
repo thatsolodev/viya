@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -12,10 +11,12 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
 import { importExternalPlaylist } from '../services/playlistImportService';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
+import { ViyaLoader } from './ViyaLoader';
 
 export const ImportPlaylistModal: React.FC = () => {
-  const { isImportModalOpen, setImportModalOpen, addImportedPlaylist } = usePlayer();
+  const { isImportModalOpen, setImportModalOpen, addImportedPlaylist, themeColors } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   const [titleInput, setTitleInput] = useState('');
   const [sourceInput, setSourceInput] = useState('');
@@ -123,7 +124,7 @@ export const ImportPlaylistModal: React.FC = () => {
 
           {isImporting && (
             <View style={styles.progressRow}>
-              <ActivityIndicator size="small" color={COLORS.accent} />
+              <ViyaLoader size="small" />
               <Text style={styles.progressText}>
                 {progress
                   ? `Matching tracks (${progress.done} / ${progress.total})…`
@@ -164,7 +165,7 @@ export const ImportPlaylistModal: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.72)',

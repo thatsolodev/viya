@@ -1,8 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
 import { TrackRow } from '../components/TrackRow';
@@ -29,7 +29,10 @@ export const ArtistDetailScreen: React.FC<ArtistDetailScreenProps> = ({
     playCollection,
     togglePlayPause,
     navigate,
+    themeColors,
   } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   useEffect(() => {
     ensureArtistLoaded(artistId);
@@ -174,7 +177,7 @@ export const ArtistDetailScreen: React.FC<ArtistDetailScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },

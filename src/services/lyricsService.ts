@@ -3,6 +3,7 @@ import { fetchWithTimeout } from '../utils/network';
 
 const LYRICSPLUS_MIRRORS = [
   'https://lyricsplus.binimum.org',
+  'https://lyricsplus.prjktla.workers.dev',
   'https://lyricsplus.atomix.one',
 ];
 
@@ -167,6 +168,79 @@ async function fetchLyricsPlus(
   return null;
 }
 
+async function fetchUnisonLyrics(
+  title: string,
+  artist: string,
+  album: string,
+  durationSec: number
+): Promise<LyricsResult | null> {
+  const params = new URLSearchParams({ song: title, artist });
+  if (album && album !== 'Single' && album !== 'Unknown album') {
+    params.set('album', album);
+  }
+  if (Number.isFinite(durationSec) && durationSec > 0) {
+    params.set('duration', String(Math.round(durationSec)));
+  }
+
+  const res = await fetchWithTimeout(`https://unison.boidu.dev/lyrics?${params.toString()}`, {}, 7_000);
+  if (!res.ok) return null;
+  const json = await res.json();
+  const raw = json?.success && typeof json?.data?.lyrics === 'string' ? json.data.lyrics : '';
+  if (!raw.trim()) return null;
+  const syncedLines = parseLrc(raw);
+  if (syncedLines.length) {
+    return { synced: true, lines: syncedLines, source: 'UNISON' };
+  }
+  const plainLines = parsePlainLyrics(raw);
+  return plainLines.length ? { synced: false, lines: plainLines, source: 'UNISON' } : null;
+}
+
+async function fetchKuGouLyrics(
+  title: string,
+  artist: string,
+  durationSec: number
+): Promise<LyricsResult | null> {
+  const keyword = `${artist} - ${title}`.trim();
+  const durationMs = Number.isFinite(durationSec) && durationSec > 0 ? Math.round(durationSec * 1000) : 0;
+  const searchUrl = `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(
+    keyword
+  )}${durationMs > 0 ? `&duration=${durationMs}` : ''}`;
+  const searchRes = await fetchWithTimeout(searchUrl, {}, 6_000);
+  if (!searchRes.ok) return null;
+  const searchJson = await searchRes.json();
+  const first = Array.isArray(searchJson?.candidates) ? searchJson.candidates[0] : null;
+  if (!first?.id || !first?.accesskey) return null;
+
+  const dlUrl = `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(
+    String(first.id)
+  )}&accesskey=${encodeURIComponent(String(first.accesskey))}&fmt=lrc&charset=utf8`;
+  const dlRes = await fetchWithTimeout(dlUrl, {}, 6_000);
+  if (!dlRes.ok) return null;
+  const dlJson = await dlRes.json();
+  const b64 = typeof dlJson?.content === 'string' ? dlJson.content : '';
+  if (!b64) return null;
+  let decoded = '';
+  try {
+    if (typeof atob === 'function') {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      decoded = new TextDecoder('utf-8').decode(bytes);
+    } else if (typeof Buffer !== 'undefined') {
+      decoded = Buffer.from(b64, 'base64').toString('utf8');
+    }
+  } catch {
+    decoded = '';
+  }
+  if (!decoded.trim()) return null;
+  const syncedLines = parseLrc(decoded);
+  if (syncedLines.length) {
+    return { synced: true, lines: syncedLines, source: 'KUGOU' };
+  }
+  const plainLines = parsePlainLyrics(decoded);
+  return plainLines.length ? { synced: false, lines: plainLines, source: 'KUGOU' } : null;
+}
+
 const lyricsCache = new Map<string, LyricsResult | null>();
 
 export async function fetchLyricsFromMeldSources(
@@ -199,6 +273,26 @@ export async function fetchLyricsFromMeldSources(
     if (plus) {
       lyricsCache.set(trackId, plus);
       return plus;
+    }
+  } catch {
+    // continue
+  }
+
+  try {
+    const unison = await fetchUnisonLyrics(title, artist, album, durationSec);
+    if (unison) {
+      lyricsCache.set(trackId, unison);
+      return unison;
+    }
+  } catch {
+    // continue
+  }
+
+  try {
+    const kugou = await fetchKuGouLyrics(title, artist, durationSec);
+    if (kugou) {
+      lyricsCache.set(trackId, kugou);
+      return kugou;
     }
   } catch {
     // continue

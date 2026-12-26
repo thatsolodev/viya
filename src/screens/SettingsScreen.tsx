@@ -1,28 +1,55 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { EqualizerModal } from '../components/EqualizerModal';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
-import { AppSettings } from '../types/music';
+import { RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
+import { EQ_PRESETS } from '../services/equalizerService';
+import { AppSettings, AppThemeOption, ColorModeOption, EqPresetOption, LyricsStyleOption } from '../types/music';
 
 interface SettingsScreenProps {
   isDesktop: boolean;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({ isDesktop }) => {
-  const { settings, updateSettings, preferredLanguages, reopenOnboarding, notify } = usePlayer();
+  const { settings, updateSettings, themeColors, preferredLanguages, reopenOnboarding, notify } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
+  const [eqOpen, setEqOpen] = useState(false);
 
-  const qualityOptions: Array<{ key: AppSettings['audioQuality']; label: string; detail: string }> = [
-    { key: 'low', label: 'Low', detail: '48 kbps • Ultra saver' },
-    { key: 'normal', label: 'Normal', detail: '96 kbps • Data saver' },
-    { key: 'medium', label: 'Medium', detail: '128 kbps • Balanced' },
-    { key: 'high', label: 'High', detail: '256 kbps • Recommended' },
-    { key: 'lossless', label: 'Lossless', detail: 'Max available' },
+  const themeOptions: { key: AppThemeOption; label: string }[] = [
+    { key: 'amoled', label: 'AMOLED' },
+    { key: 'liquid-glass', label: 'Liquid Glass' },
   ];
 
-  const formatOptions: Array<{ key: AppSettings['audioFormat']; label: string; detail: string }> = [
-    { key: 'auto', label: 'Auto', detail: 'Best available' },
-    { key: 'opus', label: 'Opus', detail: 'WebM • Efficient' },
-    { key: 'aac', label: 'AAC / M4A', detail: 'High compatibility' },
+  const colorModeOptions: { key: ColorModeOption; label: string }[] = [
+    { key: 'system', label: 'System' },
+    { key: 'dark', label: 'Dark' },
+    { key: 'light', label: 'Light' },
+  ];
+
+  const lyricsStyleOptions: { key: LyricsStyleOption; label: string }[] = [
+    { key: 'classic', label: 'Lines' },
+    { key: 'ship', label: 'Ship' },
+    { key: 'aesthetic', label: 'Fisheye' },
+    { key: 'typography', label: 'Typography' },
+    { key: 'messages', label: 'Messages' },
+    { key: 'code', label: 'Code' },
+    { key: 'constellation', label: 'Constellation' },
+    { key: 'slot', label: 'Slot' },
+  ];
+
+  const qualityOptions: { key: AppSettings['audioQuality']; label: string; detail: string }[] = [
+    { key: 'low', label: 'Low', detail: '48 kbps' },
+    { key: 'normal', label: 'Normal', detail: '96 kbps' },
+    { key: 'medium', label: 'Medium', detail: '128 kbps' },
+    { key: 'high', label: 'High', detail: '256 kbps' },
+    { key: 'lossless', label: 'Lossless', detail: 'Max' },
+  ];
+
+  const formatOptions: { key: AppSettings['audioFormat']; label: string; detail: string }[] = [
+    { key: 'auto', label: 'Auto', detail: 'Best' },
+    { key: 'opus', label: 'Opus', detail: 'WebM' },
+    { key: 'aac', label: 'AAC', detail: 'M4A' },
   ];
 
   const applySetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K], message: string) => {
@@ -36,9 +63,78 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ isDesktop }) => 
       contentContainerStyle={[styles.content, !isDesktop && styles.contentMobile]}
       showsVerticalScrollIndicator={false}
     >
-      <Text style={styles.pageTitle}>Settings</Text>
+      <Text style={[styles.pageTitle, { color: themeColors.textPrimary }]}>Settings</Text>
 
       <View style={styles.card}>
+        <Text style={styles.sectionTitle}>Appearance</Text>
+
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Theme</Text>
+          <View style={styles.segmentedTrack}>
+            {themeOptions.map((opt) => {
+              const active = (settings.theme || 'amoled') === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => applySetting('theme', opt.key, `Theme: ${opt.label}`)}
+                  style={[styles.segmentedPill, active && styles.segmentedPillActive]}
+                >
+                  <Text style={[styles.segmentedPillText, active && styles.segmentedPillTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Color mode</Text>
+          <View style={styles.segmentedTrack}>
+            {colorModeOptions.map((opt) => {
+              const active = (settings.colorMode || 'system') === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => applySetting('colorMode', opt.key, `Color Mode: ${opt.label}`)}
+                  style={[styles.segmentedPill, active && styles.segmentedPillActive]}
+                >
+                  <Text style={[styles.segmentedPillText, active && styles.segmentedPillTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Lyrics style</Text>
+          <View style={styles.chipWrap}>
+            {lyricsStyleOptions.map((opt) => {
+              const active = (settings.lyricsStyle || 'classic') === opt.key;
+              return (
+                <Pressable
+                  key={opt.key}
+                  onPress={() => applySetting('lyricsStyle', opt.key, `Lyrics Style: ${opt.label}`)}
+                  style={[styles.compactChip, active && styles.compactChipActive]}
+                >
+                  <Text style={[styles.compactChipText, active && styles.compactChipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </View>
+
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: themeColors.bgElevated, borderColor: themeColors.borderSubtle },
+        ]}
+      >
         <Text style={styles.sectionTitle}>Audio quality</Text>
         <Text style={styles.sectionSub}>
           Choose streaming bitrate and preferred codec (Spotube-style).
@@ -130,7 +226,52 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({ isDesktop }) => 
           value={settings.normalizeVolume}
           onValueChange={(v) => applySetting('normalizeVolume', v, v ? 'Volume normalization on' : 'Volume normalization off')}
         />
+
+        <ToggleRow
+          title="Smart Shuffle"
+          subtitle="Blend similar recommended tracks into your shuffled queue."
+          value={Boolean(settings.smartShuffle)}
+          onValueChange={(v) => applySetting('smartShuffle', v, v ? 'Smart Shuffle on' : 'Smart Shuffle off')}
+        />
+
+        <ToggleRow
+          title="Skip non-music segments"
+          subtitle="Skip intros, outros, and sponsorships via SponsorBlock."
+          value={settings.skipNonMusicSegments !== false}
+          onValueChange={(v) =>
+            applySetting('skipNonMusicSegments', v, v ? 'SponsorBlock skip on' : 'SponsorBlock skip off')
+          }
+        />
+
+        <ToggleRow
+          title="Spatial Surround (Atmos-style)"
+          subtitle="Expand stereo into an immersive 3D surround soundstage."
+          value={Boolean(settings.spatialAudio)}
+          onValueChange={(v) =>
+            applySetting('spatialAudio', v, v ? 'Spatial Surround on' : 'Spatial Surround off')
+          }
+        />
+
+        <View style={styles.row}>
+          <View style={styles.rowMeta}>
+            <Text style={styles.rowTitle}>Equalizer & Dolby Atmos</Text>
+            <Text style={styles.rowSub}>
+              Preset: {EQ_PRESETS[settings.eqPreset || 'flat']?.label || 'Flat'} •{' '}
+              {settings.spatialAudio ? 'Surround On' : 'Surround Off'}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setEqOpen(true)}
+            style={[styles.compactChip, styles.compactChipActive]}
+          >
+            <Text style={[styles.compactChipText, styles.compactChipTextActive]}>
+              Open EQ
+            </Text>
+          </Pressable>
+        </View>
       </View>
+
+      <EqualizerModal visible={eqOpen} onClose={() => setEqOpen(false)} />
 
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Display & Content</Text>
@@ -184,25 +325,30 @@ const ToggleRow: React.FC<{
   subtitle: string;
   value: boolean;
   onValueChange: (val: boolean) => void;
-}> = ({ title, subtitle, value, onValueChange }) => (
-  <Pressable
-    onPress={() => onValueChange(!value)}
-    style={({ pressed }) => [styles.row, pressed && { opacity: 0.85 }]}
-  >
-    <View style={styles.rowMeta}>
-      <Text style={styles.rowTitle}>{title}</Text>
-      <Text style={styles.rowSub}>{subtitle}</Text>
-    </View>
-    <Switch
-      value={value}
-      onValueChange={onValueChange}
-      trackColor={{ false: '#3E3E3E', true: COLORS.accent }}
-      thumbColor="#FFFFFF"
-    />
-  </Pressable>
-);
+}> = ({ title, subtitle, value, onValueChange }) => {
+  const { themeColors } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
+  return (
+    <Pressable
+      onPress={() => onValueChange(!value)}
+      style={({ pressed }) => [styles.row, pressed && { opacity: 0.85 }]}
+    >
+      <View style={styles.rowMeta}>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={styles.rowSub}>{subtitle}</Text>
+      </View>
+      <Switch
+        value={value}
+        onValueChange={onValueChange}
+        trackColor={{ false: '#3E3E3E', true: COLORS.accent }}
+        thumbColor="#FFFFFF"
+      />
+    </Pressable>
+  );
+};
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },
@@ -221,10 +367,127 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: COLORS.bgElevated,
-    borderRadius: RADII.md,
+    borderRadius: RADII.lg,
     padding: SPACING.lg,
     marginBottom: SPACING.md,
     gap: SPACING.md,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+  },
+  fieldGroup: {
+    gap: 8,
+  },
+  fieldLabel: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  segmentedTrack: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.bgSurface,
+    borderRadius: RADII.pill,
+    padding: 3,
+    gap: 3,
+  },
+  segmentedPill: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: RADII.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segmentedPillActive: {
+    backgroundColor: COLORS.bgActive,
+  },
+  segmentedPillText: {
+    ...TYPOGRAPHY.bodySmall,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  segmentedPillTextActive: {
+    color: COLORS.textPrimary,
+    fontWeight: '700',
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  compactChip: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: RADII.pill,
+    backgroundColor: COLORS.bgSurface,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+  },
+  compactChipActive: {
+    backgroundColor: COLORS.textPrimary,
+    borderColor: COLORS.textPrimary,
+  },
+  compactChipText: {
+    ...TYPOGRAPHY.caption,
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  compactChipTextActive: {
+    color: COLORS.textInverse,
+    fontWeight: '700',
+  },
+  eqGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  eqBandCol: {
+    width: 44,
+    alignItems: 'center',
+    backgroundColor: COLORS.bgSurface,
+    borderRadius: RADII.sm,
+    paddingVertical: 6,
+    gap: 4,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+  },
+  eqStepBtn: {
+    width: 24,
+    height: 22,
+    borderRadius: 6,
+    backgroundColor: COLORS.bgHover,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eqStepText: {
+    color: COLORS.textPrimary,
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  eqDbText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.accent,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  eqFreqText: {
+    ...TYPOGRAPHY.caption,
+    fontSize: 10,
+    color: COLORS.textMuted,
+  },
+  lfmInputs: {
+    gap: 8,
+  },
+  lfmInput: {
+    backgroundColor: COLORS.bgSurface,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    color: COLORS.textPrimary,
+    ...TYPOGRAPHY.bodySmall,
   },
   sectionTitle: {
     ...TYPOGRAPHY.h3,

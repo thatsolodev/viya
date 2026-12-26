@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -22,9 +21,11 @@ import {
   SongRecognitionResult,
   recognizeByLyricsOrPhrase,
   recognizeRecordedAudio,
+  recognizeWithNativeShazam,
 } from '../services/songRecognitionService';
-import { COLORS, ICON_SIZES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, ICON_SIZES, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from './Artwork';
+import { ViyaLoader } from './ViyaLoader';
 
 interface RecognizeSongModalProps {
   visible: boolean;
@@ -32,7 +33,8 @@ interface RecognizeSongModalProps {
 }
 
 export const RecognizeSongModal: React.FC<RecognizeSongModalProps> = ({ visible, onClose }) => {
-  const { isPlaying, togglePlayPause, playTrack, playNext, addToQueue } = usePlayer();
+  const { isPlaying, togglePlayPause, playTrack, playNext, addToQueue, themeColors } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [listening, setListening] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
@@ -119,13 +121,17 @@ export const RecognizeSongModal: React.FC<RecognizeSongModalProps> = ({ visible,
         togglePlayPause();
       }
 
-      if (Platform.OS !== 'web') {
-        await setAudioModeAsync({
-          allowsRecording: true,
-          playsInSilentMode: true,
-          shouldPlayInBackground: true,
-          interruptionMode: 'doNotMix',
-        });
+      if (Platform.OS === 'android') {
+        setListening(true);
+        setSecondsLeft(3);
+        tickRef.current = setInterval(() => {
+          setSecondsLeft((prev) => Math.max(1, prev - 1));
+        }, 1000);
+        const res = await recognizeWithNativeShazam();
+        cleanupTimers();
+        setListening(false);
+        setResult(res);
+        return;
       }
 
       await recorder.prepareToRecordAsync();
@@ -175,7 +181,7 @@ export const RecognizeSongModal: React.FC<RecognizeSongModalProps> = ({ visible,
               style={[styles.micCircle, listening && styles.micCircleActive]}
             >
               {analyzing ? (
-                <ActivityIndicator size="large" color={COLORS.textInverse} />
+                <ViyaLoader size="large" color={COLORS.textInverse} />
               ) : (
                 <Ionicons
                   name={listening ? 'radio' : 'mic'}
@@ -267,7 +273,7 @@ export const RecognizeSongModal: React.FC<RecognizeSongModalProps> = ({ visible,
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.72)',

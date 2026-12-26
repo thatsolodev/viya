@@ -24,6 +24,35 @@ export function shuffleQueueTail(queue: Track[], currentIndex: number, rng: () =
   return [...head, ...tail];
 }
 
+export function unshuffleQueueTail(
+  originalQueue: Track[],
+  currentQueue: Track[],
+  currentIndex: number
+): Track[] {
+  if (currentQueue.length <= currentIndex + 1 || originalQueue.length === 0) {
+    return currentQueue;
+  }
+  const head = currentQueue.slice(0, currentIndex + 1);
+  const headIds = new Set(head.map((t) => t.id));
+  const remainingSet = new Set(currentQueue.slice(currentIndex + 1).map((t) => t.id));
+
+  const restored: Track[] = [];
+  const usedIds = new Set<string>();
+  for (const t of originalQueue) {
+    if (!headIds.has(t.id) && remainingSet.has(t.id) && !usedIds.has(t.id)) {
+      restored.push(t);
+      usedIds.add(t.id);
+    }
+  }
+  for (const t of currentQueue.slice(currentIndex + 1)) {
+    if (!usedIds.has(t.id)) {
+      restored.push(t);
+      usedIds.add(t.id);
+    }
+  }
+  return [...head, ...restored];
+}
+
 export function insertTrackNext(queue: Track[], currentIndex: number, track: Track): Track[] {
   if (queue.length === 0) return [track];
   const safeIndex = Math.max(0, Math.min(currentIndex, queue.length - 1));

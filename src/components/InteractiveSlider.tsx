@@ -8,7 +8,8 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
-import { COLORS, RADII } from '../theme/tokens';
+import { usePlayer } from '../context/PlayerContext';
+import { RADII } from '../theme/tokens';
 
 interface InteractiveSliderProps {
   value: number; // 0..1
@@ -19,6 +20,7 @@ interface InteractiveSliderProps {
   fillColor?: string;
   step?: number;
   accessibilityLabel?: string;
+  liquidGlass?: boolean;
 }
 
 function clamp01(n: number): number {
@@ -30,11 +32,16 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
   onChange,
   height = 4,
   accentOnHover = true,
-  trackColor = 'rgba(255, 255, 255, 0.22)',
-  fillColor = COLORS.textPrimary,
+  trackColor,
+  fillColor,
   step = 0.05,
   accessibilityLabel,
+  liquidGlass = false,
 }) => {
+  const { themeColors, resolvedColorMode } = usePlayer();
+  const resolvedTrackColor =
+    trackColor || (resolvedColorMode === 'light' ? 'rgba(0, 0, 0, 0.14)' : 'rgba(255, 255, 255, 0.22)');
+  const resolvedFillColor = fillColor || themeColors.textPrimary;
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
@@ -210,10 +217,24 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
   };
 
   const active = hovered || dragging;
-  const activeFill = active && accentOnHover ? COLORS.accent : fillColor;
+  const activeFill = active && accentOnHover ? themeColors.accent : resolvedFillColor;
+  const isLight = resolvedColorMode === 'light';
 
   const trackContent = (
-    <View pointerEvents="none" style={[styles.track, { height, backgroundColor: trackColor }]}>
+    <View
+      pointerEvents="none"
+      style={[
+        styles.track,
+        {
+          height: liquidGlass && dragging ? height + 2 : height,
+          backgroundColor: resolvedTrackColor,
+        },
+        liquidGlass && [
+          styles.glassTube,
+          isLight && { borderColor: 'rgba(11, 11, 18, 0.14)' },
+        ],
+      ]}
+    >
       <View
         style={[
           styles.fill,
@@ -221,12 +242,27 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
             width: `${displayRatio * 100}%`,
             backgroundColor: activeFill,
           },
+          liquidGlass && [
+            styles.glassLiquidFill,
+            isLight && { shadowColor: '#0B0B12', shadowOpacity: 0.18 },
+          ],
         ]}
       />
-      {active && (
+      {(active || liquidGlass) && (
         <View
           style={[
             styles.thumb,
+            { backgroundColor: themeColors.textPrimary },
+            liquidGlass && [
+              styles.dropletThumb,
+              isLight && {
+                backgroundColor: '#FFFFFF',
+                borderColor: 'rgba(11, 11, 18, 0.24)',
+                shadowColor: '#0B0B12',
+                shadowOpacity: 0.24,
+              },
+            ],
+            liquidGlass && dragging && styles.dropletThumbStretched,
             {
               left: `${displayRatio * 100}%`,
             },
@@ -305,11 +341,40 @@ const styles = StyleSheet.create({
     width: 12,
     height: 12,
     borderRadius: 6,
-    backgroundColor: COLORS.textPrimary,
     marginLeft: -6,
     shadowColor: '#000',
     shadowOpacity: 0.45,
     shadowRadius: 4,
     shadowOffset: { width: 0, height: 2 },
+  },
+  glassTube: {
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    overflow: 'visible',
+  },
+  glassLiquidFill: {
+    shadowColor: '#FFFFFF',
+    shadowOpacity: 0.45,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 0 },
+  },
+  dropletThumb: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    marginLeft: -7,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.88)',
+    shadowColor: '#FFFFFF',
+    shadowOpacity: 0.55,
+    shadowRadius: 8,
+  },
+  dropletThumbStretched: {
+    width: 24,
+    height: 16,
+    borderRadius: 8,
+    marginLeft: -12,
+    transform: [{ scaleX: 1.08 }],
   },
 });

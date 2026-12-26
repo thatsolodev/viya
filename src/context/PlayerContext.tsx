@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState, Platform, useColorScheme } from 'react-native';
 import { LIKED_PLAYLIST_TEMPLATE } from '../data/catalog';
+import { COLORS, ThemePalette, getThemeColors } from '../theme/tokens';
 import { readPersisted, readWebSync, removePersisted, writePersisted } from '../utils/storage';
 import {
   RadioQueueSnapshot,
@@ -15,6 +16,7 @@ import {
   removeUpcomingAtOffset,
   reorderUpcomingQueue,
   shuffleQueueTail,
+  unshuffleQueueTail,
 } from './queueUtils';
 import { deduplicateTracksByIdentity, rankAndDiversifyRadioTracks } from '../services/songIdentity';
 import { savePlaybackState } from './playerPersistence';
@@ -31,6 +33,9 @@ import {
   resolveTrackToYouTube,
 } from '../services/youtubeMusicService';
 import { fetchSaavnStreamForTrack } from '../services/saavnService';
+import { fetchMonochromeFlacStream } from '../services/monochromeService';
+import { getPodcastEpisodeStreamUrl } from '../services/podcastService';
+import { SkipSegment, fetchSponsorBlockSegments } from '../services/sponsorBlockService';
 import { clearSongCache, getCachedTrackIds, getCachedTrackStream, rememberTrackStream } from '../services/audioCacheService';
 import {
   JamMessage,
@@ -105,6 +110,8 @@ interface PlayerContextValue {
   isNowPlayingModalOpen: boolean;
   setNowPlayingModalOpen: (open: boolean) => void;
   isResolvingStream: boolean;
+  isBuffering: boolean;
+  isOffline: boolean;
   activeMatch: TrackMatchRecord | null;
   playlistPickerTrack: Track | null;
   setPlaylistPickerTrack: (track: Track | null) => void;
@@ -194,6 +201,8 @@ interface PlayerContextValue {
   // Settings
   settings: AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => void;
+  themeColors: ThemePalette;
+  resolvedColorMode: 'dark' | 'light';
 
   // Catalog helpers
   getTrackById: (id: string) => Track | undefined;
@@ -207,6 +216,14 @@ const PlayerContext = createContext<PlayerContextValue | null>(null);
 const INITIAL_SETTINGS: AppSettings = {
   audioQuality: 'high',
   audioFormat: 'auto',
+  theme: 'amoled',
+  colorMode: 'system',
+  lyricsStyle: 'classic',
+  eqPreset: 'flat',
+  customEqGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  smartShuffle: false,
+  skipNonMusicSegments: true,
+  spatialAudio: false,
   crossfadeSeconds: 4,
   gaplessPlayback: true,
   normalizeVolume: true,
@@ -330,6 +347,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
   const [isNowPlayingModalOpen, setNowPlayingModalOpen] = useState(false);
   const [isResolvingStream, setIsResolvingStream] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.onLine === false
+  );
+  const isOfflineRef = useRef(isOffline);
   const [activeMatch, setActiveMatch] = useState<TrackMatchRecord | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [streamActive, setStreamActive] = useState(false);
@@ -357,6 +379,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const radioSnapshotRef = useRef<RadioQueueSnapshot | null>(null);
   const radioRequestTokenRef = useRef(0);
   const manualRadioEditsRef = useRef(0);
+  const unshuffledQueueRef = useRef<Track[] | null>(null);
 
   const notify = useCallback((message: string) => {
     setNotice(message);
@@ -603,6 +626,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     discoverSpotifyCatalog(preferredLanguages)
       .then((res) => {
         if (!active) return;
+        isOfflineRef.current = false;
+        setIsOffline(false);
         registerDiscoveryResults(res);
         if (res.tracks.length > 0) {
           setQueue((prev) => (prev.length === 0 ? res.tracks : prev));
@@ -619,7 +644,11 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         }
       })
       .catch(() => {
-        if (active) notify("Couldn't connect to Spotify");
+        if (active) {
+          isOfflineRef.current = true;
+          setIsOffline(true);
+          notify('Offline — cached songs available on Home & Library');
+        }
       })
       .finally(() => {
         if (active) setIsCatalogLoading(false);
@@ -720,16 +749,10 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
 
   const currentTrack = queue[currentIndex] || catalogTracks[0] || FALLBACK_TRACK;
   const activeDurationSec = resolvedDurationSec ?? currentTrack.durationSec;
-  const crossfadeFactor = useMemo(() => {
-    if (!isPlaying || settings.crossfadeSeconds <= 0 || activeDurationSec <= 0) return 1;
-    const remaining = activeDurationSec - positionSec;
-    if (remaining > 0 && remaining <= settings.crossfadeSeconds) {
-      return Math.max(0.15, remaining / settings.crossfadeSeconds);
-    }
-    return 1;
-  }, [isPlaying, settings.crossfadeSeconds, activeDurationSec, positionSec]);
   const baseVolume = isMuted ? 0 : settings.normalizeVolume ? Math.min(1, volume * 0.88) : volume;
-  const effectiveVolume = baseVolume * crossfadeFactor;
+  const effectiveVolume = baseVolume;
+  const crossfadeTriggeredForKeyRef = useRef<string | null>(null);
+  const prewarmUpcomingRef = useRef<(() => void) | null>(null);
 
   const recordRecentlyPlayed = useCallback(
     (trackOrId: Track | string) => {
@@ -904,6 +927,29 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     return jamSeqRef.current;
   };
 
+  // Track online/offline state on web
+  useEffect(() => {
+    isOfflineRef.current = isOffline;
+  }, [isOffline]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    const handleOnline = () => {
+      isOfflineRef.current = false;
+      setIsOffline(false);
+    };
+    const handleOffline = () => {
+      isOfflineRef.current = true;
+      setIsOffline(true);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   // Configure native background audio mode and request Android notification permission on launch
   useEffect(() => {
     void streamPlayer.ensureNativeAudioReady();
@@ -959,9 +1005,13 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         nativePlayingSyncRef.current = playing;
         setIsPlaying(playing);
       },
+      onBufferingChange: (buffering) => {
+        setIsBuffering(buffering);
+      },
       onError: (errMsg) => {
         const trackSnap = currentTrackRef.current;
         const resumeAt = positionSecRef.current;
+        setIsBuffering(false);
 
         // 1. Try next buffered stream candidate (ANDROID_VR / IOS HLS / IOS adaptive)
         const nextCandidate = fallbackStreamsRef.current.shift();
@@ -981,27 +1031,20 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           return;
         }
 
-        // 2. If Saavn failed before YouTube was tried, resolve YouTube candidates now
+        // 2. Try Saavn as fallback if YouTube stream failed (unless Opus is forced)
         if (!triedYoutubeFallbackRef.current) {
           triedYoutubeFallbackRef.current = true;
           void (async () => {
             try {
-              const match = await resolveTrackToYouTube(trackSnap);
-              if (currentTrackRef.current.id !== trackSnap.id) return;
-              if (match) {
-                setActiveMatch(match);
-                activeYoutubeIdRef.current = match.youtubeId;
-                const ytCandidates = await fetchYouTubeAudioCandidates(
-                  match.youtubeId,
-                  settingsRef.current.audioQuality,
-                  settingsRef.current.audioFormat || 'auto'
+              if ((settingsRef.current.audioFormat || 'auto') !== 'opus') {
+                const saavnUrl = await fetchSaavnStreamForTrack(
+                  trackSnap,
+                  settingsRef.current.audioQuality
                 );
                 if (currentTrackRef.current.id !== trackSnap.id) return;
-                const first = ytCandidates[0];
-                fallbackStreamsRef.current = ytCandidates.slice(1);
-                if (first) {
+                if (saavnUrl) {
                   streamPlayer.loadAndPlay(
-                    first.url,
+                    saavnUrl,
                     effectiveVolumeRef.current,
                     {
                       title: trackSnap.title,
@@ -1009,18 +1052,20 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
                       albumTitle: trackSnap.albumTitle,
                       artworkUrl: trackSnap.artworkUrl || undefined,
                     },
-                    resumeAt,
-                    first.headers
+                    resumeAt
                   );
                   return;
                 }
               }
             } catch {
-              // fall through to error notification
+              // fall through
             }
             activeEngineRef.current = null;
             setStreamActive(false);
-            if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
+            if (isOfflineRef.current) {
+              setIsPlaying(false);
+              notify('No internet — play a cached song');
+            } else if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
               consecutiveErrorSkipsRef.current += 1;
               notify('Skipping unavailable track…');
               nextTrackRef.current();
@@ -1130,6 +1175,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           ytIframePlayer.play();
         }
       }
+      prewarmUpcomingRef.current?.();
       return;
     }
 
@@ -1144,6 +1190,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     const currentAudioFormat = settings.audioFormat || 'auto';
     const prewarmGen = ++prewarmGenRef.current;
     const prewarmTracks = (upcomingList: Track[]) => {
+      const immediateNextId = queueRef.current[currentIndexRef.current + 1]?.id;
+      const shouldPrebufferDeck =
+        settings.gaplessPlayback !== false || settings.crossfadeSeconds > 0;
       for (const upcoming of upcomingList) {
         if (!upcoming || upcoming.id === FALLBACK_TRACK.id) continue;
         const existing = preloadedNextMapRef.current.get(upcoming.id);
@@ -1153,10 +1202,46 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           existing.audioFormat === currentAudioFormat &&
           Date.now() - existing.cachedAt < 15 * 60_000
         ) {
+          if (shouldPrebufferDeck && upcoming.id === immediateNextId) {
+            streamPlayer.preloadNext(existing.url, existing.headers);
+          }
           continue;
         }
         void (async () => {
           try {
+            const upcomingMatch = await resolveTrackToYouTube(upcoming);
+            if (prewarmGenRef.current !== prewarmGen) return;
+            if (upcomingMatch) {
+              const upcomingCandidates = await fetchYouTubeAudioCandidates(
+                upcomingMatch.youtubeId,
+                settings.audioQuality,
+                currentAudioFormat
+              );
+              if (prewarmGenRef.current !== prewarmGen) return;
+              if (upcomingCandidates[0]) {
+                if (preloadedNextMapRef.current.size >= 5) {
+                  const oldest = preloadedNextMapRef.current.keys().next().value;
+                  if (oldest !== undefined) preloadedNextMapRef.current.delete(oldest);
+                }
+                preloadedNextMapRef.current.set(upcoming.id, {
+                  trackId: upcoming.id,
+                  audioQuality: settings.audioQuality,
+                  audioFormat: currentAudioFormat,
+                  url: upcomingCandidates[0].url,
+                  headers: upcomingCandidates[0].headers,
+                  fallbacks: upcomingCandidates.slice(1),
+                  match: upcomingMatch,
+                  cachedAt: Date.now(),
+                });
+                if (shouldPrebufferDeck && upcoming.id === immediateNextId) {
+                  streamPlayer.preloadNext(
+                    upcomingCandidates[0].url,
+                    upcomingCandidates[0].headers
+                  );
+                }
+                return;
+              }
+            }
             if (currentAudioFormat !== 'opus') {
               const saavnUrl = await fetchSaavnStreamForTrack(upcoming, settings.audioQuality);
               if (prewarmGenRef.current !== prewarmGen) return;
@@ -1174,32 +1259,10 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
                   match: null,
                   cachedAt: Date.now(),
                 });
-                return;
+                if (shouldPrebufferDeck && upcoming.id === immediateNextId) {
+                  streamPlayer.preloadNext(saavnUrl);
+                }
               }
-            }
-            const upcomingMatch = await resolveTrackToYouTube(upcoming);
-            if (prewarmGenRef.current !== prewarmGen || !upcomingMatch) return;
-            const upcomingCandidates = await fetchYouTubeAudioCandidates(
-              upcomingMatch.youtubeId,
-              settings.audioQuality,
-              currentAudioFormat
-            );
-            if (prewarmGenRef.current !== prewarmGen) return;
-            if (upcomingCandidates[0]) {
-              if (preloadedNextMapRef.current.size >= 5) {
-                const oldest = preloadedNextMapRef.current.keys().next().value;
-                if (oldest !== undefined) preloadedNextMapRef.current.delete(oldest);
-              }
-              preloadedNextMapRef.current.set(upcoming.id, {
-                trackId: upcoming.id,
-                audioQuality: settings.audioQuality,
-                audioFormat: currentAudioFormat,
-                url: upcomingCandidates[0].url,
-                headers: upcomingCandidates[0].headers,
-                fallbacks: upcomingCandidates.slice(1),
-                match: upcomingMatch,
-                cachedAt: Date.now(),
-              });
             }
           } catch {
             // Best-effort pre-resolution
@@ -1209,6 +1272,11 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     };
     const prewarmNextTrack = (upcoming: Track | undefined) => {
       prewarmTracks([upcoming, queue[currentIndex + 2]].filter((t): t is Track => Boolean(t)));
+    };
+    prewarmUpcomingRef.current = () => {
+      const idx = currentIndexRef.current;
+      const q = queueRef.current;
+      prewarmTracks([q[idx + 1], q[idx + 2]].filter((t): t is Track => Boolean(t)));
     };
 
     // Fast synchronous path if next track was already pre-resolved and not expired
@@ -1283,14 +1351,13 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           return;
         }
 
-        // 1. Try direct Saavn AAC stream first (on Android/iOS directly, and on PC/Web via local proxy) unless Opus is selected
-        if ((settings.audioFormat || 'auto') !== 'opus') {
-          const saavnUrl = await fetchSaavnStreamForTrack(currentTrack, settings.audioQuality);
-          if (cancelled) return;
+        // 0.5 Direct Podcast Episode MP3/M4A stream
+        if (currentTrack.id.startsWith('pod-ep-')) {
+          const podUrl = getPodcastEpisodeStreamUrl(currentTrack.id);
           if (
-            saavnUrl &&
+            podUrl &&
             streamPlayer.loadAndPlay(
-              saavnUrl,
+              podUrl,
               effectiveVolume,
               {
                 title: currentTrack.title,
@@ -1301,9 +1368,38 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
               resumeAt
             )
           ) {
-            rememberTrackStream(currentTrack, settings.audioQuality, currentAudioFormat, saavnUrl);
+            loadedTrackKeyRef.current = key;
+            activeEngineRef.current = 'stream';
+            setStreamActive(true);
+            setIsResolvingStream(false);
+            prewarmNextTrack(queue[currentIndex + 1]);
+            return;
+          }
+        }
+
+        // 1. Try Monochrome lossless FLAC when Lossless is selected (native Android/iOS)
+        if (settings.audioQuality === 'lossless' && currentAudioFormat !== 'opus') {
+          const monoUrl = await fetchMonochromeFlacStream(currentTrack);
+          if (cancelled) return;
+          if (
+            monoUrl &&
+            streamPlayer.loadAndPlay(
+              monoUrl,
+              effectiveVolume,
+              {
+                title: currentTrack.title,
+                artist: currentTrack.artistName,
+                albumTitle: currentTrack.albumTitle,
+                artworkUrl: currentTrack.artworkUrl || undefined,
+              },
+              resumeAt
+            )
+          ) {
+            isOfflineRef.current = false;
+            setIsOffline(false);
+            rememberTrackStream(currentTrack, settings.audioQuality, currentAudioFormat, monoUrl);
             setCachedTrackIds((prev) =>
-              prev.includes(currentTrack.id) ? prev : [currentTrack.id, ...prev].slice(0, 60)
+              prev.includes(currentTrack.id) ? prev : [currentTrack.id, ...prev].slice(0, 50)
             );
             loadedTrackKeyRef.current = key;
             activeEngineRef.current = 'stream';
@@ -1314,7 +1410,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           }
         }
 
-        triedYoutubeFallbackRef.current = true;
+        // 2. Primary source: YouTube Music (NewPipe / InnerTube / SABR)
         const match = await resolveTrackToYouTube(currentTrack);
         if (cancelled) return;
         setActiveMatch(match);
@@ -1327,7 +1423,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
           const candidates = await fetchYouTubeAudioCandidates(
             match.youtubeId,
             settings.audioQuality,
-            settings.audioFormat || 'auto'
+            currentAudioFormat
           );
           if (cancelled) return;
 
@@ -1349,6 +1445,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
               firstCandidate.headers
             )
           ) {
+            isOfflineRef.current = false;
+            setIsOffline(false);
             rememberTrackStream(
               currentTrack,
               settings.audioQuality,
@@ -1357,7 +1455,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
               firstCandidate.headers
             );
             setCachedTrackIds((prev) =>
-              prev.includes(currentTrack.id) ? prev : [currentTrack.id, ...prev].slice(0, 60)
+              prev.includes(currentTrack.id) ? prev : [currentTrack.id, ...prev].slice(0, 50)
             );
             loadedTrackKeyRef.current = key;
             activeEngineRef.current = 'stream';
@@ -1366,8 +1464,44 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
             prewarmNextTrack(queue[currentIndex + 1]);
             return;
           }
+        }
 
-          // Direct stream unavailable: use YouTube IFrame Player at saved position
+        // 3. Fallback: JioSaavn AAC stream
+        triedYoutubeFallbackRef.current = true;
+        if (currentAudioFormat !== 'opus') {
+          const saavnUrl = await fetchSaavnStreamForTrack(currentTrack, settings.audioQuality);
+          if (cancelled) return;
+          if (
+            saavnUrl &&
+            streamPlayer.loadAndPlay(
+              saavnUrl,
+              effectiveVolume,
+              {
+                title: currentTrack.title,
+                artist: currentTrack.artistName,
+                albumTitle: currentTrack.albumTitle,
+                artworkUrl: currentTrack.artworkUrl || undefined,
+              },
+              resumeAt
+            )
+          ) {
+            isOfflineRef.current = false;
+            setIsOffline(false);
+            rememberTrackStream(currentTrack, settings.audioQuality, currentAudioFormat, saavnUrl);
+            setCachedTrackIds((prev) =>
+              prev.includes(currentTrack.id) ? prev : [currentTrack.id, ...prev].slice(0, 50)
+            );
+            loadedTrackKeyRef.current = key;
+            activeEngineRef.current = 'stream';
+            setStreamActive(true);
+            setIsResolvingStream(false);
+            prewarmNextTrack(queue[currentIndex + 1]);
+            return;
+          }
+        }
+
+        // 4. Web fallback: YouTube IFrame Player
+        if (match) {
           const ytOk = await ytIframePlayer.loadAndPlay(
             match.youtubeId,
             effectiveVolume,
@@ -1385,7 +1519,10 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         if (!cancelled) {
           setStreamActive(false);
           setIsResolvingStream(false);
-          if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
+          if (isOfflineRef.current) {
+            setIsPlaying(false);
+            notify('No internet — play a cached song');
+          } else if (isPlayingRef.current && consecutiveErrorSkipsRef.current < 3) {
             consecutiveErrorSkipsRef.current += 1;
             notify('Skipping unavailable track…');
             nextTrackRef.current();
@@ -1412,6 +1549,155 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     streamPlayer.setVolume(effectiveVolume);
     ytIframePlayer.setVolume(effectiveVolume);
   }, [effectiveVolume]);
+
+  // Dual-deck Crossfade: overlap outgoing track fade-out with incoming track fade-in
+  useEffect(() => {
+    if (
+      !isPlaying ||
+      settings.crossfadeSeconds <= 0 ||
+      activeDurationSec <= settings.crossfadeSeconds + 2 ||
+      repeatMode === 'one' ||
+      stopAfterCurrent ||
+      activeEngineRef.current !== 'stream'
+    ) {
+      return;
+    }
+    const remaining = activeDurationSec - positionSec;
+    if (remaining > settings.crossfadeSeconds || remaining <= 0.25) return;
+
+    const currentKey = `${currentTrack.id}:${matchRevision}:${settings.audioQuality}:${settings.audioFormat || 'auto'}`;
+    if (crossfadeTriggeredForKeyRef.current === currentKey) return;
+
+    const nextIdx =
+      currentIndex + 1 < queue.length
+        ? currentIndex + 1
+        : repeatMode === 'all' && queue.length > 1
+          ? 0
+          : -1;
+    if (nextIdx < 0) return;
+
+    const upcoming = queue[nextIdx];
+    if (!upcoming || upcoming.id === FALLBACK_TRACK.id) return;
+
+    const currentAudioFormat = settings.audioFormat || 'auto';
+    const preloaded = preloadedNextMapRef.current.get(upcoming.id);
+    if (
+      !preloaded ||
+      preloaded.audioQuality !== settings.audioQuality ||
+      preloaded.audioFormat !== currentAudioFormat ||
+      Date.now() - preloaded.cachedAt >= 15 * 60_000
+    ) {
+      return;
+    }
+
+    crossfadeTriggeredForKeyRef.current = currentKey;
+    preloadedNextMapRef.current.delete(upcoming.id);
+    fallbackStreamsRef.current = preloaded.fallbacks;
+    if (preloaded.match) {
+      setActiveMatch(preloaded.match);
+      activeYoutubeIdRef.current = preloaded.match.youtubeId;
+    }
+
+    const nextKey = `${upcoming.id}:${matchRevision}:${settings.audioQuality}:${currentAudioFormat}`;
+    loadedTrackKeyRef.current = nextKey;
+    activeEngineRef.current = 'stream';
+    setStreamActive(true);
+    setIsResolvingStream(false);
+
+    streamPlayer.crossfadeToNext(
+      preloaded.url,
+      effectiveVolume,
+      settings.crossfadeSeconds,
+      {
+        title: upcoming.title,
+        artist: upcoming.artistName,
+        albumTitle: upcoming.albumTitle,
+        artworkUrl: upcoming.artworkUrl || undefined,
+      },
+      preloaded.headers
+    );
+
+    currentIndexRef.current = nextIdx;
+    setCurrentIndex(nextIdx);
+    positionSecRef.current = 0;
+    setPositionSec(0);
+    setResolvedDurationSec(null);
+    recordRecentlyPlayed(upcoming);
+
+    const afterNext = queue[nextIdx + 1];
+    if (afterNext) {
+      const afterCached = preloadedNextMapRef.current.get(afterNext.id);
+      if (afterCached) {
+        streamPlayer.preloadNext(afterCached.url, afterCached.headers);
+      }
+    }
+  }, [
+    isPlaying,
+    positionSec,
+    activeDurationSec,
+    settings.crossfadeSeconds,
+    settings.audioQuality,
+    settings.audioFormat,
+    repeatMode,
+    stopAfterCurrent,
+    currentTrack.id,
+    currentIndex,
+    queue,
+    matchRevision,
+    effectiveVolume,
+    recordRecentlyPlayed,
+  ]);
+
+  useEffect(() => {
+    streamPlayer.setEqPreset(settings.eqPreset || 'flat', settings.customEqGains);
+  }, [settings.eqPreset, settings.customEqGains]);
+
+  useEffect(() => {
+    streamPlayer.setSpatialSurround(Boolean(settings.spatialAudio));
+  }, [settings.spatialAudio]);
+
+  const sponsorSegmentsRef = useRef<SkipSegment[]>([]);
+  const skippedSegmentIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    sponsorSegmentsRef.current = [];
+    skippedSegmentIdsRef.current.clear();
+    if (settings.skipNonMusicSegments === false || !activeMatch?.youtubeId) return;
+    let active = true;
+    void fetchSponsorBlockSegments(activeMatch.youtubeId).then((segs) => {
+      if (active) sponsorSegmentsRef.current = segs;
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeMatch?.youtubeId, settings.skipNonMusicSegments]);
+
+  useEffect(() => {
+    if (!isPlaying || currentTrack.id === FALLBACK_TRACK.id) return;
+
+    if (settings.skipNonMusicSegments !== false && sponsorSegmentsRef.current.length > 0) {
+      for (const seg of sponsorSegmentsRef.current) {
+        if (
+          positionSec >= seg.startSec &&
+          positionSec < seg.endSec - 0.5 &&
+          !skippedSegmentIdsRef.current.has(seg.uuid)
+        ) {
+          skippedSegmentIdsRef.current.add(seg.uuid);
+          streamPlayer.seek(seg.endSec);
+          ytIframePlayer.seek(seg.endSec);
+          setPositionSec(Math.floor(seg.endSec));
+          notify('Skipped non-music segment');
+          break;
+        }
+      }
+    }
+  }, [
+    isPlaying,
+    positionSec,
+    currentTrack,
+    settings.skipNonMusicSegments,
+    notify,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1742,14 +2028,26 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         : undefined;
       if (filteredCollection && filteredCollection.length > 0) {
         const idx = filteredCollection.findIndex((t) => t.id === track.id);
-        setQueue(filteredCollection);
-        setCurrentIndex(idx >= 0 ? idx : 0);
+        const startIdx = idx >= 0 ? idx : 0;
+        unshuffledQueueRef.current = [...filteredCollection];
+        const finalQueue = shuffleRef.current
+          ? shuffleQueueTail(filteredCollection, startIdx)
+          : filteredCollection;
+        queueRef.current = finalQueue;
+        currentIndexRef.current = startIdx;
+        setQueue(finalQueue);
+        setCurrentIndex(startIdx);
       } else {
-        const existingIdx = queue.findIndex((t) => t.id === track.id);
+        const existingIdx = queueRef.current.findIndex((t) => t.id === track.id);
         if (existingIdx >= 0) {
+          currentIndexRef.current = existingIdx;
           setCurrentIndex(existingIdx);
         } else {
-          setQueue((prev) => [track, ...prev]);
+          const nextQ = [track, ...queueRef.current];
+          unshuffledQueueRef.current = null;
+          queueRef.current = nextQ;
+          currentIndexRef.current = 0;
+          setQueue(nextQ);
           setCurrentIndex(0);
         }
       }
@@ -1779,7 +2077,11 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         return;
       }
       const safeIndex = Math.max(0, Math.min(startIndex, tracks.length - 1));
-      setQueue(tracks);
+      unshuffledQueueRef.current = [...tracks];
+      const finalQueue = shuffleRef.current ? shuffleQueueTail(tracks, safeIndex) : tracks;
+      queueRef.current = finalQueue;
+      currentIndexRef.current = safeIndex;
+      setQueue(finalQueue);
       setCurrentIndex(safeIndex);
       setPositionSec(0);
       setIsPlaying(true);
@@ -2214,13 +2516,68 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     setIsMuted((prev) => !prev);
   }, []);
 
+  const smartShuffleTokenRef = useRef(0);
+
   const toggleShuffle = useCallback(() => {
     const next = !shuffleRef.current;
+    shuffleRef.current = next;
     setShuffle(next);
+    const token = ++smartShuffleTokenRef.current;
     if (next) {
-      setQueue((prevQueue) => shuffleQueueTail(prevQueue, currentIndex));
+      unshuffledQueueRef.current = [...queueRef.current];
+      const shuffled = shuffleQueueTail(queueRef.current, currentIndexRef.current);
+      queueRef.current = shuffled;
+      setQueue(shuffled);
+      const isSmart = Boolean(settingsRef.current.smartShuffle);
+      notify(isSmart ? 'Smart Shuffle on' : 'Shuffle on');
+
+      if (isSmart && currentTrackRef.current.id !== FALLBACK_TRACK.id) {
+        const seed = currentTrackRef.current;
+        void buildMeldSongRadioQueue(seed, catalogTracks, {
+          listeningHistory,
+          likedTrackIds,
+          skippedTrackIds,
+          recentlyPlayedIds: recentlyPlayedTracks.map((t) => t.id),
+        })
+          .then(({ queue: smartTracks, discoveredArtists }) => {
+            if (smartShuffleTokenRef.current !== token || !shuffleRef.current) return;
+            if (discoveredArtists.length > 0) {
+              setCatalogArtists((prev) => mergeById(prev, discoveredArtists));
+            }
+            const existingIds = new Set(queueRef.current.map((t) => t.id));
+            const fresh = smartTracks.filter((t) => t.id !== seed.id && !existingIds.has(t.id)).slice(0, 5);
+            if (fresh.length === 0) return;
+            setCatalogTracks((prev) => mergeById(prev, fresh));
+            const cur = [...queueRef.current];
+            const idx = currentIndexRef.current;
+            const head = cur.slice(0, idx + 1);
+            const tail = cur.slice(idx + 1);
+            const blended: Track[] = [];
+            let fIdx = 0;
+            for (let i = 0; i < tail.length; i += 1) {
+              blended.push(tail[i]);
+              if (i % 2 === 0 && fIdx < fresh.length) {
+                blended.push(fresh[fIdx++]);
+              }
+            }
+            while (fIdx < fresh.length) blended.push(fresh[fIdx++]);
+            const nextQueue = [...head, ...blended];
+            queueRef.current = nextQueue;
+            setQueue(nextQueue);
+          })
+          .catch(() => {});
+      }
+    } else {
+      const orig = unshuffledQueueRef.current;
+      unshuffledQueueRef.current = null;
+      if (orig && orig.length > 0) {
+        const restored = unshuffleQueueTail(orig, queueRef.current, currentIndexRef.current);
+        queueRef.current = restored;
+        setQueue(restored);
+      }
+      notify('Shuffle off');
     }
-  }, [currentIndex]);
+  }, [notify, catalogTracks, listeningHistory, likedTrackIds, skippedTrackIds, recentlyPlayedTracks]);
 
   const cycleRepeatMode = useCallback(() => {
     setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
@@ -2590,6 +2947,25 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     notify('Song cache cleared');
   }, [notify]);
 
+  const systemColorScheme = useColorScheme();
+  const resolvedColorMode: 'dark' | 'light' =
+    settings.colorMode === 'light'
+      ? 'light'
+      : settings.colorMode === 'dark'
+        ? 'dark'
+        : systemColorScheme === 'light'
+          ? 'light'
+          : 'dark';
+
+  const themeColors = useMemo(
+    () => getThemeColors(settings.theme || 'amoled', resolvedColorMode),
+    [settings.theme, resolvedColorMode]
+  );
+
+  useEffect(() => {
+    Object.assign(COLORS, themeColors);
+  }, [themeColors]);
+
   const wrappedStats = useMemo(
     () => computeViyaWrapped(listeningHistory, catalogTracks, catalogArtists),
     [listeningHistory, catalogTracks, catalogArtists]
@@ -2672,6 +3048,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     isNowPlayingModalOpen,
     setNowPlayingModalOpen,
     isResolvingStream,
+    isBuffering,
+    isOffline,
     activeMatch,
     moreLikeSection,
     newReleasesForYou,
@@ -2747,6 +3125,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     reopenOnboarding,
     settings,
     updateSettings,
+    themeColors,
+    resolvedColorMode,
     getTrackById,
     getAlbumById,
     getArtistById,

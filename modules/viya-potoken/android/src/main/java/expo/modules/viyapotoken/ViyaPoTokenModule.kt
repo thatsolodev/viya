@@ -4,12 +4,16 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.media.audiofx.Virtualizer
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.speech.RecognizerIntent
 import android.util.Log
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -28,6 +32,11 @@ class ViyaPoTokenModule : Module() {
     private var connection: ServiceConn? = null
     private var requestId = 0
     private var pending: CompletableDeferred<Bundle>? = null
+    private var speechPending: CompletableDeferred<String?>? = null
+    private val speechRequestCode = 9412
+    private var nativeEqualizer: Equalizer? = null
+    private var nativeVirtualizer: Virtualizer? = null
+    private var nativeBassBoost: BassBoost? = null
 
     private val replyMessenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -81,6 +90,12 @@ class ViyaPoTokenModule : Module() {
             ViyaStreamProxy.clearCache()
         }
 
+        AsyncFunction("recognizeWithShazam") Coroutine { ->
+            withContext(Dispatchers.IO) {
+                ViyaShazamRecognizer.captureAndRecognize()
+            }
+        }
+
         AsyncFunction("registerSabrProxy") {
             sabrUrl: String,
             ustreamerConfigB64: String,
@@ -111,9 +126,100 @@ class ViyaPoTokenModule : Module() {
             }
         }
 
+        AsyncFunction("setNativeEqualizer") { gainsDb: List<Double> ->
+            applyNativeEqualizer(gainsDb)
+        }
+
+        AsyncFunction("setNativeSpatialSurround") { enabled: Boolean ->
+            applyNativeSpatial(enabled)
+        }
+
+        AsyncFunction("startVoiceSearch") Coroutine { ->
+            val activity = appContext.currentActivity ?: return@Coroutine null
+            val deferred = CompletableDeferred<String?>()
+            speechPending?.cancel()
+            speechPending = deferred
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Say a song, artist, or album")
+            }
+            withContext(Dispatchers.Main) {
+                runCatching { activity.startActivityForResult(intent, speechRequestCode) }
+                    .onFailure {
+                        speechPending = null
+                        deferred.complete(null)
+                    }
+            }
+            withTimeoutOrNull(30_000L) { deferred.await() }
+        }
+
+        OnActivityResult { _, payload ->
+            if (payload.requestCode == speechRequestCode) {
+                val matches = payload.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                val text = matches?.firstOrNull()
+                speechPending?.complete(text)
+                speechPending = null
+            }
+        }
+
         OnDestroy {
+            releaseAudioEffects()
             disconnect()
         }
+    }
+
+    private fun applyNativeEqualizer(gainsDb: List<Double>): Boolean {
+        return try {
+            val eq = nativeEqualizer ?: Equalizer(0, 0).also { nativeEqualizer = it }
+            val numBands = eq.numberOfBands.toInt()
+            if (numBands <= 0) return false
+            val range = eq.bandLevelRange
+            val minMb = range[0].toInt()
+            val maxMb = range[1].toInt()
+            val isFlat = gainsDb.all { kotlin.math.abs(it) < 0.05 }
+            eq.enabled = !isFlat
+            if (!isFlat) {
+                // Map our 10 bands (32..16000Hz) proportionally across device hardware EQ bands
+                for (b in 0 until numBands) {
+                    val mappedIdx = if (numBands == 1) 0 else ((b.toDouble() / (numBands - 1)) * (gainsDb.size - 1)).toInt().coerceIn(0, gainsDb.size - 1)
+                    val mb = (gainsDb[mappedIdx] * 100.0).toInt().coerceIn(minMb, maxMb)
+                    eq.setBandLevel(b.toShort(), mb.toShort())
+                }
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w("ViyaPoToken", "Native Equalizer unavailable: ${t.message}")
+            false
+        }
+    }
+
+    private fun applyNativeSpatial(enabled: Boolean): Boolean {
+        return try {
+            val virt = nativeVirtualizer ?: Virtualizer(0, 0).also { nativeVirtualizer = it }
+            if (virt.strengthSupported) {
+                virt.setStrength(if (enabled) 850.toShort() else 0.toShort())
+            }
+            virt.enabled = enabled
+
+            val bass = nativeBassBoost ?: BassBoost(0, 0).also { nativeBassBoost = it }
+            if (bass.strengthSupported) {
+                bass.setStrength(if (enabled) 280.toShort() else 0.toShort())
+            }
+            bass.enabled = enabled
+            true
+        } catch (t: Throwable) {
+            Log.w("ViyaPoToken", "Native Spatializer unavailable: ${t.message}")
+            false
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        runCatching { nativeEqualizer?.release() }
+        runCatching { nativeVirtualizer?.release() }
+        runCatching { nativeBassBoost?.release() }
+        nativeEqualizer = null
+        nativeVirtualizer = null
+        nativeBassBoost = null
     }
 
     private suspend fun mintViaService(

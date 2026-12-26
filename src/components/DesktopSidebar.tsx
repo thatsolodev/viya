@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from './Artwork';
 import { SpotifyLibraryIcon } from './SpotifyLibraryIcon';
 import { ViyaLogo } from './ViyaLogo';
@@ -25,7 +25,10 @@ export const DesktopSidebar: React.FC = () => {
     settings,
     currentTrack,
     isPlaying,
+    themeColors,
   } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
   const [filter, setFilter] = useState<SidebarFilter>('all');
 
   const libraryItems = useMemo(() => {
@@ -269,6 +272,9 @@ const NavItem: React.FC<{
   compact?: boolean;
   onPress: () => void;
 }> = ({ icon, label, active, compact, onPress }) => {
+  const { themeColors } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
   const [hovered, setHovered] = useState(false);
 
   return (
@@ -325,6 +331,9 @@ const LibraryRow: React.FC<{
   compact,
   onPress,
 }) => {
+  const { themeColors } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
   const [hovered, setHovered] = useState(false);
   return (
     <Pressable
@@ -364,7 +373,7 @@ const LibraryRow: React.FC<{
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   sidebar: {
     width: LAYOUT.sidebarWidth,
     gap: SPACING.xs,

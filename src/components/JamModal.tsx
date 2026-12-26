@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 
 export const JamModal: React.FC = () => {
   const {
@@ -13,7 +13,9 @@ export const JamModal: React.FC = () => {
     joinAudioJam,
     leaveAudioJam,
     notify,
+    themeColors,
   } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   const [codeInput, setCodeInput] = useState('');
   const [copied, setCopied] = useState(false);
@@ -173,7 +175,7 @@ export const JamModal: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.72)',

@@ -23,7 +23,7 @@
     "android": {
       "package": "com.viya.music",
       "adaptiveIcon": {
-        "backgroundColor": "#B2E672",
+        "backgroundColor": "#154720",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"

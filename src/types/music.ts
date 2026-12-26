@@ -117,10 +117,43 @@ export interface JamSession {
 
 export type AudioQualityOption = 'low' | 'normal' | 'medium' | 'high' | 'lossless';
 export type AudioFormatOption = 'auto' | 'opus' | 'aac';
+export type AppThemeOption = 'amoled' | 'liquid-glass';
+export type ColorModeOption = 'system' | 'dark' | 'light';
+export type LyricsStyleOption =
+  | 'classic'
+  | 'ship'
+  | 'aesthetic'
+  | 'typography'
+  | 'messages'
+  | 'code'
+  | 'constellation'
+  | 'slot';
+
+export type EqPresetOption =
+  | 'flat'
+  | 'rock'
+  | 'pop'
+  | 'jazz'
+  | 'bass-boost'
+  | 'vocal'
+  | 'warm'
+  | 'bright'
+  | 'acoustic'
+  | 'electronic'
+  | 'late-night'
+  | 'custom';
 
 export interface AppSettings {
   audioQuality: AudioQualityOption;
   audioFormat: AudioFormatOption;
+  theme?: AppThemeOption;
+  colorMode?: ColorModeOption;
+  lyricsStyle?: LyricsStyleOption;
+  eqPreset?: EqPresetOption;
+  customEqGains?: number[];
+  smartShuffle?: boolean;
+  skipNonMusicSegments?: boolean;
+  spatialAudio?: boolean;
   crossfadeSeconds: number;
   gaplessPlayback: boolean;
   normalizeVolume: boolean;

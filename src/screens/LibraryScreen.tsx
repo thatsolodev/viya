@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
 import { LibraryFilter, LibrarySort, LibraryViewMode } from '../types/music';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
 import { SpotifyLibraryIcon } from '../components/SpotifyLibraryIcon';
@@ -49,7 +49,9 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isDesktop }) => {
     playTrack,
     playCollection,
     navigate,
+    themeColors,
   } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   const items = useMemo(() => {
     const list: Array<{
@@ -426,7 +428,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },

@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Platform,
   Pressable,
@@ -13,9 +12,10 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
+import { ViyaLoader } from './ViyaLoader';
 import { Artist } from '../types/music';
 import { fetchArtistsForLanguages, searchSpotify } from '../services/spotifyService';
-import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from './Artwork';
 
 const LANGUAGES: Array<{ name: string; native: string; color: string }> = [
@@ -42,7 +42,9 @@ export const OnboardingModal: React.FC = () => {
     completeOnboarding,
     skipOnboarding,
     catalogArtists,
+    themeColors,
   } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   const [step, setStep] = useState<'languages' | 'artists'>('languages');
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
@@ -256,8 +258,7 @@ export const OnboardingModal: React.FC = () => {
 
               {isLoadingArtists ? (
                 <View style={styles.loaderBox}>
-                  <ActivityIndicator size="large" color={COLORS.accent} />
-                  <Text style={styles.loaderText}>Finding artists…</Text>
+                  <ViyaLoader size="large" label="Finding artists…" />
                 </View>
               ) : (
                 <ScrollView
@@ -348,7 +349,7 @@ export const OnboardingModal: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.84)',

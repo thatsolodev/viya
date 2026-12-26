@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+import { recognizeWithShazam } from '../../modules/viya-potoken';
 import type { Track } from '../types/music';
 import { fetchWithTimeout, getProxyBaseUrl } from '../utils/network';
 import { searchSpotify } from './spotifyService';
@@ -8,6 +10,50 @@ export interface SongRecognitionResult {
   recognizedArtist?: string;
   tracks: Track[];
   message: string;
+}
+
+export async function recognizeWithNativeShazam(): Promise<SongRecognitionResult> {
+  if (Platform.OS !== 'android') {
+    return {
+      status: 'unconfigured',
+      tracks: [],
+      message: 'On-device Shazam is available on Android. Use the mic or type lyrics below.',
+    };
+  }
+  try {
+    const match = await recognizeWithShazam();
+    if (!match || !match.title) {
+      return {
+        status: 'not_found',
+        tracks: [],
+        message: 'Could not recognize the song. Hold closer to the speaker or type lyrics below.',
+      };
+    }
+    const query = `${match.title} ${match.artist || ''}`.trim();
+    const spotify = await searchSpotify(query, 6);
+    if (spotify.tracks.length === 0) {
+      return {
+        status: 'not_found',
+        recognizedTitle: match.title,
+        recognizedArtist: match.artist,
+        tracks: [],
+        message: `Shazam heard "${match.title}"${match.artist ? ` by ${match.artist}` : ''}, but no playable match was found.`,
+      };
+    }
+    return {
+      status: 'matched',
+      recognizedTitle: match.title,
+      recognizedArtist: match.artist,
+      tracks: spotify.tracks,
+      message: `Shazam identified "${match.title}"${match.artist ? ` by ${match.artist}` : ''}`,
+    };
+  } catch {
+    return {
+      status: 'error',
+      tracks: [],
+      message: 'Shazam recognition failed. Check your connection or type lyrics below.',
+    };
+  }
 }
 
 async function uriToBase64(uri: string): Promise<string> {

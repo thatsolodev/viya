@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Animated,
   FlatList,
   PanResponder,
@@ -12,8 +11,9 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { TrackRow } from '../components/TrackRow';
+import { ViyaLoader } from '../components/ViyaLoader';
 
 interface SwipeableQueueRowProps {
   onRemove: () => void;
@@ -21,6 +21,8 @@ interface SwipeableQueueRowProps {
 }
 
 const SwipeableQueueRow: React.FC<SwipeableQueueRowProps> = ({ onRemove, children }) => {
+  const { themeColors } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
   const [translateX] = useState(() => new Animated.Value(0));
   const onRemoveRef = useRef(onRemove);
   useEffect(() => {
@@ -104,7 +106,9 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
     stopAfterCurrent,
     toggleStopAfterCurrent,
     navigate,
+    themeColors,
   } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   return (
     <FlatList
@@ -206,7 +210,7 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
           <View style={styles.footerLoader}>
             {isLoadingMoreQueue ? (
               <>
-                <ActivityIndicator size="small" color={COLORS.accent} />
+                <ViyaLoader size="small" />
                 <Text style={styles.footerText}>Loading more tracks…</Text>
               </>
             ) : (
@@ -221,7 +225,7 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },

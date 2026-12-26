@@ -6,7 +6,7 @@ import { readPersisted, writePersisted } from '../utils/storage';
 const STREAM_URL_CACHE_KEY = 'viya_stream_url_cache_v1';
 const CACHED_TRACK_IDS_KEY = 'viya_cached_track_ids_v1';
 const STREAM_URL_TTL_MS = 2 * 60 * 60_000;
-const MAX_URL_CACHE_ENTRIES = 60;
+const MAX_URL_CACHE_ENTRIES = 50;
 
 interface CachedStreamEntry {
   key: string;

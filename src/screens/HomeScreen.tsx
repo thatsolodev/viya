@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { recommendTracksByCosineSimilarity } from '../services/songIdentity';
+import { LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { getGreeting } from '../utils/format';
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
@@ -27,13 +28,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
     finishAlbums,
     smartPlaylists,
     recentlyPlayedTracks,
+    cachedTrackIds,
+    isOffline,
+    likedTrackIds,
+    skippedTrackIds,
     currentTrack,
     isPlaying,
     playTrack,
     playCollection,
     togglePlayPause,
     navigate,
+    themeColors,
+    settings,
   } = usePlayer();
+  const COLORS = themeColors;
+  const isLiquidGlass = (settings.theme || 'amoled') === 'liquid-glass';
+  const styles = useMemo(() => createStyles(themeColors, isLiquidGlass), [themeColors, isLiquidGlass]);
 
   const cardWidth = isDesktop ? LAYOUT.cardWidthDesktop : LAYOUT.cardWidthMobile;
   const greeting = useMemo(() => getGreeting(), []);
@@ -62,18 +72,48 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
 
   const recommendedTracks = useMemo(() => {
     const recentIds = new Set(recentlyPlayedTracks.map((t) => t.id));
-    const fresh = catalogTracks.filter((t) => !recentIds.has(t.id));
-    const pool = fresh.length >= 6 ? fresh : catalogTracks;
-    if (filter === 'focus') {
-      const focusMatches = pool.filter((t) =>
-        /lofi|lo-fi|chill|ambient|instrumental|piano|acoustic|sleep|study|focus/i.test(
-          `${t.title} ${t.albumTitle}`
-        )
-      );
-      return (focusMatches.length > 0 ? focusMatches : pool).slice(0, 12);
-    }
-    return pool.slice(0, 14);
-  }, [catalogTracks, recentlyPlayedTracks, filter]);
+    const skippedSet = new Set(skippedTrackIds);
+    const likedSeedTracks = likedTrackIds
+      .map((id) => catalogTracks.find((t) => t.id === id))
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
+    const seedTracks = [...likedSeedTracks, ...recentlyPlayedTracks].slice(0, 12);
+
+    const basePool =
+      filter === 'focus'
+        ? catalogTracks.filter((t) =>
+            /lofi|lo-fi|chill|ambient|instrumental|piano|acoustic|sleep|study|focus/i.test(
+              `${t.title} ${t.albumTitle}`
+            )
+          )
+        : catalogTracks;
+    const pool = basePool.length > 0 ? basePool : catalogTracks;
+
+    const ranked = recommendTracksByCosineSimilarity({
+      candidates: pool,
+      seedTracks,
+      excludeIds: recentIds,
+      skippedIds: skippedSet,
+      limit: 14,
+    });
+    if (ranked.length >= 4) return ranked;
+    return recommendTracksByCosineSimilarity({
+      candidates: pool,
+      seedTracks,
+      skippedIds: skippedSet,
+      limit: 14,
+    });
+  }, [catalogTracks, recentlyPlayedTracks, likedTrackIds, skippedTrackIds, filter]);
+
+  const offlineCachedTracks = useMemo(() => {
+    if (cachedTrackIds.length === 0) return [];
+    return cachedTrackIds
+      .map(
+        (id) =>
+          catalogTracks.find((t) => t.id === id) ||
+          recentlyPlayedTracks.find((t) => t.id === id)
+      )
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
+  }, [cachedTrackIds, catalogTracks, recentlyPlayedTracks]);
 
   const quickAccessItems = useMemo(() => {
     const items: Array<{
@@ -177,6 +217,45 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
         </>
       ) : (
         <>
+          {/* Offline Cached Songs */}
+          {(isOffline || (catalogTracks.length === 0 && offlineCachedTracks.length > 0)) && (
+            <>
+              <SectionHeader
+                title={isOffline ? 'Offline · Cached songs' : 'Cached songs'}
+                onSeeAll={() => navigate({ name: 'library' })}
+              />
+              {offlineCachedTracks.length > 0 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.horizontalRow}
+                >
+                  {offlineCachedTracks.map((track) => (
+                    <MediaCard
+                      key={`offline-cached-${track.id}`}
+                      title={track.title}
+                      subtitle={track.artistName}
+                      imageUrl={track.artworkUrl}
+                      accentColor={track.accentColor}
+                      width={cardWidth}
+                      isPlaying={isPlaying && currentTrack.id === track.id}
+                      onPress={() => playTrack(track, offlineCachedTracks)}
+                      onPlayPress={() =>
+                        currentTrack.id === track.id
+                          ? togglePlayPause()
+                          : playTrack(track, offlineCachedTracks)
+                      }
+                    />
+                  ))}
+                </ScrollView>
+              ) : (
+                <Text style={{ ...TYPOGRAPHY.bodySmall, color: COLORS.textSecondary, marginBottom: SPACING.md }}>
+                  No internet connection. Play any song while online to cache it here.
+                </Text>
+              )}
+            </>
+          )}
+
           {/* Quick Access Grid */}
           {quickAccessItems.length > 0 && (
             <View style={[styles.quickGrid, !isDesktop && styles.quickGridMobile]}>
@@ -204,29 +283,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
             </View>
           )}
 
-          {/* Recommended for you (Spotify-style fresh picks) */}
+          {/* Recommended for you (Song Recommendations Tile Grid) */}
           {recommendedTracks.length > 0 && (
             <>
               <SectionHeader
                 title={filter === 'focus' ? 'Focus & chill picks' : 'Recommended for you'}
                 onSeeAll={() => navigate({ name: 'search' })}
               />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.horizontalRow}
-              >
-                {recommendedTracks.map((track) => (
-                  <MediaCard
+              <View style={[styles.songGrid, !isDesktop && styles.songGridMobile]}>
+                {recommendedTracks.slice(0, isDesktop ? 12 : 8).map((track) => (
+                  <SongRecommendationTile
                     key={`rec-home-${track.id}`}
                     title={track.title}
-                    subtitle={track.artistName}
+                    artistName={track.artistName}
                     imageUrl={track.artworkUrl}
                     accentColor={track.accentColor}
-                    width={cardWidth}
+                    isDesktop={isDesktop}
+                    isActive={currentTrack.id === track.id}
                     isPlaying={isPlaying && currentTrack.id === track.id}
-                    onPress={() => navigate({ name: 'album', id: track.albumId })}
-                    onPlayPress={() => {
+                    onPress={() => {
                       if (currentTrack.id === track.id) {
                         togglePlayPause();
                       } else {
@@ -235,7 +310,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
                     }}
                   />
                 ))}
-              </ScrollView>
+              </View>
             </>
           )}
 
@@ -545,29 +620,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
             </>
           )}
 
-          {/* Discovered Songs */}
+          {/* Discovered Songs (Tile Grid) */}
           {catalogTracks.length > 0 && (
             <>
               <SectionHeader title="Discovered for you" />
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.horizontalRow}
-              >
-                {catalogTracks.slice(0, 12).map((track) => (
-                  <MediaCard
+              <View style={[styles.songGrid, !isDesktop && styles.songGridMobile]}>
+                {catalogTracks.slice(0, isDesktop ? 12 : 8).map((track) => (
+                  <SongRecommendationTile
                     key={`added-${track.id}`}
                     title={track.title}
-                    subtitle={track.artistName}
+                    artistName={track.artistName}
                     imageUrl={track.artworkUrl}
                     accentColor={track.accentColor}
-                    width={cardWidth}
+                    isDesktop={isDesktop}
+                    isActive={currentTrack.id === track.id}
                     isPlaying={isPlaying && currentTrack.id === track.id}
-                    onPress={() => navigate({ name: 'album', id: track.albumId })}
-                    onPlayPress={() => playTrack(track, catalogTracks)}
+                    onPress={() => {
+                      if (currentTrack.id === track.id) {
+                        togglePlayPause();
+                      } else {
+                        playTrack(track, catalogTracks);
+                      }
+                    }}
                   />
                 ))}
-              </ScrollView>
+              </View>
             </>
           )}
         </>
@@ -579,16 +656,101 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ isDesktop }) => {
 const SectionHeader: React.FC<{ title: string; onSeeAll?: () => void }> = ({
   title,
   onSeeAll,
-}) => (
-  <View style={styles.sectionHeader}>
-    <Text style={styles.sectionTitle}>{title}</Text>
-    {onSeeAll && (
-      <Pressable onPress={onSeeAll}>
-        <Text style={styles.seeAll}>Show all</Text>
-      </Pressable>
-    )}
-  </View>
-);
+}) => {
+  const { themeColors, settings } = usePlayer();
+  const isLiquidGlass = (settings.theme || 'amoled') === 'liquid-glass';
+  const styles = useMemo(() => createStyles(themeColors, isLiquidGlass), [themeColors, isLiquidGlass]);
+  return (
+    <View style={styles.sectionHeader}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      {onSeeAll && (
+        <Pressable onPress={onSeeAll}>
+          <Text style={styles.seeAll}>Show all</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+};
+
+const SongRecommendationTile: React.FC<{
+  title: string;
+  artistName: string;
+  imageUrl: string;
+  accentColor: string;
+  isDesktop: boolean;
+  isActive: boolean;
+  isPlaying: boolean;
+  onPress: () => void;
+}> = ({
+  title,
+  artistName,
+  imageUrl,
+  accentColor,
+  isDesktop,
+  isActive,
+  isPlaying,
+  onPress,
+}) => {
+  const { themeColors, settings } = usePlayer();
+  const COLORS = themeColors;
+  const isLiquidGlass = (settings.theme || 'amoled') === 'liquid-glass';
+  const styles = useMemo(() => createStyles(themeColors, isLiquidGlass), [themeColors, isLiquidGlass]);
+  const [hovered, setHovered] = useState(false);
+
+  return (
+    <Pressable
+      onPress={onPress}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => [
+        styles.songTile,
+        !isDesktop && styles.songTileMobile,
+        (hovered || pressed || isActive) && { backgroundColor: COLORS.bgHover },
+        Platform.OS === 'web'
+          ? ({ cursor: 'pointer', transition: 'background-color 140ms ease' } as object)
+          : null,
+      ]}
+    >
+      <View style={styles.songTileArtWrap}>
+        <Artwork
+          uri={imageUrl}
+          size={isDesktop ? 50 : 46}
+          rounded="sm"
+          fallbackColor={accentColor}
+        />
+        {(hovered || isPlaying) && (
+          <View style={styles.songTileArtOverlay}>
+            <Ionicons
+              name={isPlaying ? 'pause' : 'play'}
+              size={16}
+              color="#FFFFFF"
+              style={!isPlaying ? { marginLeft: 2 } : undefined}
+            />
+          </View>
+        )}
+      </View>
+      <View style={styles.songTileMeta}>
+        <Text
+          numberOfLines={1}
+          style={[styles.songTileTitle, isActive && { color: COLORS.accent }]}
+        >
+          {title}
+        </Text>
+        <Text numberOfLines={1} style={styles.songTileArtist}>
+          {artistName}
+        </Text>
+      </View>
+      {isPlaying && (
+        <Ionicons
+          name="volume-medium"
+          size={15}
+          color={COLORS.accent}
+          style={{ marginRight: 2 }}
+        />
+      )}
+    </Pressable>
+  );
+};
 
 const QuickAccessTile: React.FC<{
   title: string;
@@ -609,6 +771,10 @@ const QuickAccessTile: React.FC<{
   onPress,
   onPlayPress,
 }) => {
+  const { themeColors, settings } = usePlayer();
+  const COLORS = themeColors;
+  const isLiquidGlass = (settings.theme || 'amoled') === 'liquid-glass';
+  const styles = useMemo(() => createStyles(themeColors, isLiquidGlass), [themeColors, isLiquidGlass]);
   const [hovered, setHovered] = useState(false);
 
   return (
@@ -653,7 +819,7 @@ const QuickAccessTile: React.FC<{
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette, isLiquidGlass = false) => StyleSheet.create({
   container: {
     flex: 1,
   },
@@ -673,8 +839,9 @@ const styles = StyleSheet.create({
     color: COLORS.textPrimary,
   },
   greetingMobile: {
-    fontSize: 24,
-    lineHeight: 30,
+    fontSize: isLiquidGlass ? 28 : 24,
+    lineHeight: isLiquidGlass ? 34 : 30,
+    fontWeight: isLiquidGlass ? '800' : '700',
   },
   chipRow: {
     flexDirection: 'row',
@@ -684,7 +851,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: RADII.pill,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: isLiquidGlass ? COLORS.bgSubtle : 'rgba(255,255,255,0.08)',
+    borderWidth: isLiquidGlass ? 1 : 0,
+    borderColor: isLiquidGlass ? COLORS.borderSubtle : 'transparent',
   },
   chipActive: {
     backgroundColor: COLORS.textPrimary,
@@ -711,9 +880,11 @@ const styles = StyleSheet.create({
     width: '32%',
     minWidth: 220,
     flexGrow: 1,
-    height: 56,
-    backgroundColor: 'rgba(255,255,255,0.07)',
-    borderRadius: RADII.xs,
+    height: 54,
+    backgroundColor: COLORS.bgElevated,
+    borderRadius: isLiquidGlass ? 12 : RADII.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: COLORS.borderSubtle,
     flexDirection: 'row',
     alignItems: 'center',
     overflow: 'hidden',
@@ -725,6 +896,64 @@ const styles = StyleSheet.create({
     minWidth: 148,
     height: 48,
     gap: SPACING.xs,
+  },
+  songGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: SPACING.md,
+    rowGap: 6,
+    marginBottom: SPACING.xl,
+  },
+  songGridMobile: {
+    columnGap: SPACING.xs,
+    rowGap: 4,
+  },
+  songTile: {
+    width: '31.8%',
+    minWidth: 230,
+    flexGrow: 1,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    borderRadius: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  songTileMobile: {
+    width: '48%',
+    minWidth: 148,
+    paddingVertical: 5,
+    paddingHorizontal: 4,
+    gap: SPACING.xs,
+  },
+  songTileArtWrap: {
+    position: 'relative',
+    overflow: 'hidden',
+    borderRadius: RADII.sm,
+  },
+  songTileArtOverlay: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  songTileMeta: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+  },
+  songTileTitle: {
+    ...TYPOGRAPHY.body,
+    fontSize: 13.5,
+    fontWeight: '600',
+    letterSpacing: -0.15,
+    color: COLORS.textPrimary,
+  },
+  songTileArtist: {
+    ...TYPOGRAPHY.caption,
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    marginTop: 1,
   },
   quickTitle: {
     ...TYPOGRAPHY.body,

@@ -1,12 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
 import { useSwipeTrack } from '../hooks/useSwipeTrack';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { formatDuration } from '../utils/format';
+import { triggerLightHaptic } from '../utils/haptics';
 import { Artwork } from './Artwork';
 import { InteractiveSlider } from './InteractiveSlider';
+import { LiquidGlassSurface } from './LiquidGlassSurface';
+import { ViyaLoader } from './ViyaLoader';
 
 interface PlaybackBarProps {
   isDesktop: boolean;
@@ -75,7 +78,17 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
     goBack,
     route,
     setNowPlayingModalOpen,
+    settings,
+    themeColors,
+    resolvedColorMode,
+    isResolvingStream,
+    isBuffering,
   } = usePlayer();
+  const COLORS = themeColors;
+  const isLight = resolvedColorMode === 'light';
+  const styles = useMemo(() => createStyles(themeColors, isLight), [themeColors, isLight]);
+  const showBufferingLoader = isResolvingStream || isBuffering;
+  const isLiquidGlass = (settings.theme || 'amoled') === 'liquid-glass';
 
   const liked = isTrackLiked(currentTrack.id);
   const progress = durationSec > 0 ? Math.min(1, positionSec / durationSec) : 0;
@@ -87,107 +100,132 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
 
   if (!isDesktop) {
     return (
-      <View style={[styles.mobileMiniPlayer, { backgroundColor: COLORS.bgMiniPlayer }]} {...miniSwipeHandlers}>
-        <Pressable
-          onPress={() => setNowPlayingModalOpen(true)}
-          style={{ flex: 1, justifyContent: 'space-between' }}
-        >
-          <Animated.View style={[styles.mobileTopRow, { transform: [{ translateX: miniTranslateX }] }]}>
-          <Artwork
-            uri={currentTrack.artworkUrl}
-            size={42}
-            rounded="xs"
-            fallbackColor={currentTrack.accentColor}
-          />
-          <View style={styles.mobileTrackInfo}>
-            <View style={styles.mobileTitleRow}>
-              <Text numberOfLines={1} style={styles.trackTitle}>
-                {currentTrack.title}
-              </Text>
-              {radioSeed && (
-                <View style={styles.miniRadioBadge}>
-                  <Ionicons name="radio" size={9} color={COLORS.textInverse} />
-                  <Text style={styles.miniRadioText}>RADIO</Text>
+      <LiquidGlassSurface
+        borderRadius={18}
+        fallbackBackgroundColor={themeColors.bgMiniPlayer}
+        style={styles.mobileMiniPlayer}
+      >
+        <View style={{ flex: 1 }} {...miniSwipeHandlers}>
+          <Pressable
+            onPress={() => setNowPlayingModalOpen(true)}
+            style={{ flex: 1, justifyContent: 'space-between' }}
+          >
+            <Animated.View style={[styles.mobileTopRow, { transform: [{ translateX: miniTranslateX }] }]}>
+              <Artwork
+                uri={currentTrack.artworkUrl}
+                size={42}
+                rounded="xs"
+                fallbackColor={currentTrack.accentColor}
+              />
+              <View style={styles.mobileTrackInfo}>
+                <View style={styles.mobileTitleRow}>
+                  <Text numberOfLines={1} style={styles.trackTitle}>
+                    {currentTrack.title}
+                  </Text>
+                  {radioSeed && (
+                    <View style={styles.miniRadioBadge}>
+                      <Ionicons name="radio" size={9} color={COLORS.textInverse} />
+                      <Text style={styles.miniRadioText}>RADIO</Text>
+                    </View>
+                  )}
                 </View>
-              )}
+                <Text numberOfLines={1} style={styles.trackArtist}>
+                  {currentTrack.artistName}
+                </Text>
+              </View>
+              <View style={styles.mobileControls}>
+                <Pressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    setPlaylistPickerTrack(currentTrack);
+                  }}
+                  style={styles.mobileIconBtn}
+                  accessibilityLabel="Add to playlist"
+                >
+                  <Ionicons
+                    name="add-circle-outline"
+                    size={20}
+                    color={COLORS.textSecondary}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    if (radioSeed) {
+                      stopRadio();
+                    } else {
+                      toggleSongRadio(currentTrack);
+                    }
+                  }}
+                  style={styles.mobileIconBtn}
+                  accessibilityLabel={radioSeed ? 'Stop Song Radio' : 'Start Song Radio'}
+                >
+                  <Ionicons
+                    name="radio-outline"
+                    size={20}
+                    color={radioSeed ? COLORS.accent : COLORS.textSecondary}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    toggleLikeTrack(currentTrack.id);
+                  }}
+                  style={styles.mobileIconBtn}
+                  accessibilityLabel={liked ? 'Unlike' : 'Like'}
+                >
+                  <Ionicons
+                    name={liked ? 'heart' : 'heart-outline'}
+                    size={20}
+                    color={liked ? COLORS.accent : COLORS.textPrimary}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    triggerLightHaptic();
+                    togglePlayPause();
+                  }}
+                  style={styles.mobileIconBtn}
+                  accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+                >
+                  {showBufferingLoader ? (
+                    <ViyaLoader size="small" color={themeColors.accent} />
+                  ) : (
+                    <Ionicons
+                      name={isPlaying ? 'pause' : 'play'}
+                      size={21}
+                      color={COLORS.textPrimary}
+                    />
+                  )}
+                </Pressable>
+              </View>
+            </Animated.View>
+            <View style={styles.mobileProgressTrack}>
+              <View style={[styles.mobileProgressFill, { width: `${progress * 100}%` }]} />
             </View>
-            <Text numberOfLines={1} style={styles.trackArtist}>
-              {currentTrack.artistName}
-            </Text>
-          </View>
-          <View style={styles.mobileControls}>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                setPlaylistPickerTrack(currentTrack);
-              }}
-              style={styles.mobileIconBtn}
-              accessibilityLabel="Add to playlist"
-            >
-              <Ionicons
-                name="add-circle-outline"
-                size={20}
-                color={COLORS.textSecondary}
-              />
-            </Pressable>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                if (radioSeed) {
-                  stopRadio();
-                } else {
-                  toggleSongRadio(currentTrack);
-                }
-              }}
-              style={styles.mobileIconBtn}
-              accessibilityLabel={radioSeed ? 'Stop Song Radio' : 'Start Song Radio'}
-            >
-              <Ionicons
-                name="radio-outline"
-                size={20}
-                color={radioSeed ? COLORS.accent : COLORS.textSecondary}
-              />
-            </Pressable>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                toggleLikeTrack(currentTrack.id);
-              }}
-              style={styles.mobileIconBtn}
-              accessibilityLabel={liked ? 'Unlike' : 'Like'}
-            >
-              <Ionicons
-                name={liked ? 'heart' : 'heart-outline'}
-                size={20}
-                color={liked ? COLORS.accent : COLORS.textPrimary}
-              />
-            </Pressable>
-            <Pressable
-              onPress={(e) => {
-                e.stopPropagation();
-                togglePlayPause();
-              }}
-              style={styles.mobileIconBtn}
-              accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
-            >
-              <Ionicons
-                name={isPlaying ? 'pause' : 'play'}
-                size={21}
-                color={COLORS.textPrimary}
-              />
-            </Pressable>
-          </View>
-          </Animated.View>
-          <View style={styles.mobileProgressTrack}>
-            <View style={[styles.mobileProgressFill, { width: `${progress * 100}%` }]} />
-          </View>
-        </Pressable>
-      </View>
+          </Pressable>
+        </View>
+      </LiquidGlassSurface>
     );
   }
 
   return (
-    <View style={styles.desktopBar}>
+    <View
+      style={[
+        styles.desktopBar,
+        {
+          backgroundColor: themeColors.bgPlaybackBar,
+          borderTopColor: themeColors.borderSubtle,
+          ...(isLiquidGlass && Platform.OS === 'web'
+            ? ({
+              backdropFilter: 'blur(28px) saturate(185%)',
+              WebkitBackdropFilter: 'blur(28px) saturate(185%)',
+            } as object)
+            : null),
+        },
+      ]}
+    >
       {/* Left: Now Playing Info + Like, Radio, Add to Queue */}
       <View style={styles.leftCol}>
         <Pressable
@@ -290,12 +328,16 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
             ]}
             accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
           >
-            <Ionicons
-              name={isPlaying ? 'pause' : 'play'}
-              size={20}
-              color={COLORS.textInverse}
-              style={!isPlaying ? { marginLeft: 2 } : undefined}
-            />
+            {showBufferingLoader ? (
+              <ViyaLoader size="small" color={COLORS.textInverse} />
+            ) : (
+              <Ionicons
+                name={isPlaying ? 'pause' : 'play'}
+                size={20}
+                color={COLORS.textInverse}
+                style={!isPlaying ? { marginLeft: 2 } : undefined}
+              />
+            )}
           </Pressable>
 
           <Pressable
@@ -332,6 +374,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
               value={progress}
               onChange={(ratio) => seekTo(ratio * durationSec)}
               step={durationSec > 0 ? 5 / durationSec : 0.05}
+              liquidGlass={isLiquidGlass}
               accessibilityLabel="Seek position"
             />
           </View>
@@ -453,6 +496,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
             value={isMuted ? 0 : volume}
             onChange={setVolume}
             step={0.05}
+            liquidGlass={isLiquidGlass}
             accessibilityLabel="Volume"
           />
         </View>
@@ -469,7 +513,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette, isLight = false) => StyleSheet.create({
   desktopBar: {
     height: LAYOUT.playbackBarHeight,
     backgroundColor: COLORS.bgPlaybackBar,
@@ -630,9 +674,9 @@ const styles = StyleSheet.create({
   // Mobile mini-player (Meld-inspired floating card)
   mobileMiniPlayer: {
     height: LAYOUT.mobileMiniPlayerHeight,
-    marginHorizontal: SPACING.xs,
-    marginBottom: 4,
-    borderRadius: RADII.md,
+    marginHorizontal: 14,
+    marginBottom: 6,
+    borderRadius: 16,
     overflow: 'hidden',
     justifyContent: 'space-between',
     borderWidth: 1,
@@ -682,7 +726,7 @@ const styles = StyleSheet.create({
   },
   mobileProgressTrack: {
     height: 2.5,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: isLight ? 'rgba(0, 0, 0, 0.12)' : 'rgba(255, 255, 255, 0.16)',
     width: '100%',
   },
   mobileProgressFill: {

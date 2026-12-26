@@ -634,24 +634,16 @@ export async function fetchYouTubeAudioCandidates(
       audioFormat
     );
     console.log(`[YTPlayer] newPipe vid=${videoId} count=${newPipeStreams.length}`);
-    for (const s of newPipeStreams) {
-      if (s?.url && !seen.has(s.url)) {
-        seen.add(s.url);
-        candidates.push({
-          url: s.url,
-          headers: {
-            'User-Agent': WEB_YT_USER_AGENT,
-            'X-Viya-Direct': '1',
-          },
-        });
-      }
-    }
-    if (candidates.length > 0) {
-      streamCandidatesCache.set(cacheKey, {
-        candidates,
-        expiresAt: Date.now() + 1000 * 60 * 30,
+    const topNewPipe = newPipeStreams[0];
+    if (topNewPipe?.url && !seen.has(topNewPipe.url)) {
+      seen.add(topNewPipe.url);
+      candidates.push({
+        url: topNewPipe.url,
+        headers: {
+          'User-Agent': WEB_YT_USER_AGENT,
+          'X-Viya-Direct': '1',
+        },
       });
-      return toPlaybackCandidates(candidates);
     }
   }
 

@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
+import { Glass } from './Glass';
 import { ViyaLogo } from './ViyaLogo';
 
 interface TopBarProps {
@@ -20,18 +21,32 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
     route,
     jamSession,
     setJamModalOpen,
+    themeColors,
+    resolvedColorMode,
+    settings,
   } = usePlayer();
+  const COLORS = themeColors;
+  const isLiquidGlass = (settings.theme || 'amoled') === 'liquid-glass';
+  const styles = useMemo(
+    () => createStyles(themeColors, isLiquidGlass, resolvedColorMode === 'light'),
+    [themeColors, isLiquidGlass, resolvedColorMode]
+  );
 
   return (
     <View style={[styles.bar, !isDesktop && styles.barMobile]}>
       <View style={styles.left}>
         {isDesktop ? (
-          <View style={styles.navArrows}>
+          <Glass
+            variant="smoky"
+            borderRadius={RADII.pill}
+            fallbackBackgroundColor={COLORS.bgSubtle}
+            style={styles.navArrowsPill}
+          >
             <Pressable
               onPress={goBack}
               disabled={!canGoBack}
               style={[
-                styles.circleBtn,
+                styles.capsuleIconBtn,
                 !canGoBack && styles.circleBtnDisabled,
                 Platform.OS === 'web' && canGoBack ? ({ cursor: 'pointer' } as object) : null,
               ]}
@@ -43,7 +58,7 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
               onPress={goForward}
               disabled={!canGoForward}
               style={[
-                styles.circleBtn,
+                styles.capsuleIconBtn,
                 !canGoForward && styles.circleBtnDisabled,
                 Platform.OS === 'web' && canGoForward ? ({ cursor: 'pointer' } as object) : null,
               ]}
@@ -51,7 +66,7 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
             >
               <Ionicons name="chevron-forward" size={18} color={COLORS.textPrimary} />
             </Pressable>
-          </View>
+          </Glass>
         ) : (
           <Pressable
             onPress={() => navigate({ name: 'home' })}
@@ -60,18 +75,23 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
               Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
             ]}
           >
-            <ViyaLogo size={28} />
+            <ViyaLogo size={26} />
             <Text style={styles.mobileBrandText}>Viya</Text>
           </Pressable>
         )}
       </View>
 
-      <View style={styles.right}>
+      <Glass
+        variant="smoky"
+        borderRadius={RADII.pill}
+        fallbackBackgroundColor={COLORS.bgSubtle}
+        style={styles.rightCapsule}
+      >
         <Pressable
           onPress={() => setJamModalOpen(true)}
           style={[
-            styles.iconPill,
-            jamSession && styles.iconPillActive,
+            styles.capsuleAction,
+            jamSession && styles.capsuleActionActive,
             Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
           ]}
           accessibilityLabel="Audio Jam"
@@ -97,8 +117,8 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
             }
           }}
           style={[
-            styles.iconPill,
-            route.name === 'queue' && styles.iconPillActive,
+            styles.capsuleAction,
+            route.name === 'queue' && styles.capsuleActionActive,
             Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
           ]}
           accessibilityLabel="Open Queue"
@@ -120,8 +140,8 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
             }
           }}
           style={[
-            styles.circleBtn,
-            route.name === 'recent' && styles.circleBtnActive,
+            styles.capsuleIconBtn,
+            route.name === 'recent' && styles.capsuleActionActive,
             Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
           ]}
           accessibilityLabel="Recently played"
@@ -142,8 +162,8 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
             }
           }}
           style={[
-            styles.circleBtn,
-            route.name === 'settings' && styles.circleBtnActive,
+            styles.capsuleIconBtn,
+            route.name === 'settings' && styles.capsuleActionActive,
             Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
           ]}
           accessibilityLabel="Open Settings"
@@ -154,12 +174,16 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
             color={route.name === 'settings' ? COLORS.accent : COLORS.textPrimary}
           />
         </Pressable>
-      </View>
+      </Glass>
     </View>
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (
+  COLORS: ThemePalette,
+  isLiquidGlass = false,
+  isLight = false
+) => StyleSheet.create({
   bar: {
     height: LAYOUT.headerHeight,
     flexDirection: 'row',
@@ -175,24 +199,42 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  navArrows: {
+  navArrowsPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.xs,
+    padding: 3,
+    gap: 2,
   },
-  circleBtn: {
+  rightCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 3,
+    gap: 2,
+  },
+  capsuleIconBtn: {
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: 'rgba(0,0,0,0.65)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  circleBtnDisabled: {
-    opacity: 0.4,
+  capsuleAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 17,
   },
-  circleBtnActive: {
-    backgroundColor: COLORS.bgActive,
+  capsuleActionActive: {
+    backgroundColor: isLiquidGlass
+      ? isLight
+        ? 'rgba(11, 11, 18, 0.08)'
+        : 'rgba(255, 255, 255, 0.16)'
+      : COLORS.bgActive,
+  },
+  circleBtnDisabled: {
+    opacity: 0.35,
   },
   mobileBrand: {
     flexDirection: 'row',
@@ -234,7 +276,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: RADII.pill,
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    backgroundColor: isLiquidGlass
+      ? isLight
+        ? 'rgba(255,255,255,0.68)'
+        : 'rgba(255,255,255,0.10)'
+      : isLight
+        ? COLORS.bgSubtle
+        : 'rgba(0,0,0,0.55)',
+    borderWidth: isLiquidGlass ? 1 : 0,
+    borderColor: isLiquidGlass ? COLORS.borderSubtle : 'transparent',
   },
   iconPillActive: {
     backgroundColor: COLORS.bgActive,

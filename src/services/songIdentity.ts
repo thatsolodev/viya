@@ -136,6 +136,8 @@ export function rankAndDiversifyRadioTracks(params: RadioRankingParams): Track[]
       score += 4.2;
     }
 
+    score += computeTrackCosineSimilarity(seedTrack, track) * 3.0;
+
     const rec = historyMap.get(track.id);
     if (rec) {
       score += Math.min(3.5, Math.log1p(rec.plays) * 1.1 + (rec.recentPlays > 0 ? 0.8 : 0));
@@ -191,4 +193,126 @@ export function rankAndDiversifyRadioTracks(params: RadioRankingParams): Track[]
   }
 
   return ordered;
+}
+
+
+interface TrackFeatureVector {
+  num: number[];
+  tokens: Map<string, number>;
+}
+
+function buildTrackFeatureVector(track: Track): TrackFeatureVector {
+  const numericPlays = Number(String(track.plays || '0').replace(/[^0-9]/g, '')) || 0;
+  const num = [
+    Math.min(1.5, Math.max(0, (track.durationSec || 180) / 360)),
+    track.releaseYear > 1950 ? Math.min(1.2, Math.max(0, (track.releaseYear - 1970) / 60)) : 0.75,
+    Math.min(1.2, Math.log10(numericPlays + 1) / 9),
+    track.explicit ? 0.5 : 0,
+    Math.min(1.2, (track.synthRootHz || 220) / 500),
+  ];
+
+  const tokens = new Map<string, number>();
+  const addToken = (tok: string, weight: number) => {
+    if (!tok || tok.length < 2) return;
+    tokens.set(tok, (tokens.get(tok) ?? 0) + weight);
+  };
+
+  addToken(`ver:${extractVersionTag(track.title)}`, 1.4);
+  const artistNorm = normalizePrimaryArtist(track.artistName);
+  if (artistNorm) addToken(`art:${artistNorm}`, 1.8);
+  for (const w of normalizeSongTitleCore(track.title).split(' ')) {
+    addToken(`t:${w}`, 0.7);
+  }
+  if (track.albumTitle) {
+    for (const w of track.albumTitle.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ')) {
+      addToken(`al:${w}`, 0.5);
+    }
+  }
+  return { num, tokens };
+}
+
+function cosineSimVectors(a: TrackFeatureVector, b: TrackFeatureVector): number {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+
+  for (let i = 0; i < a.num.length; i += 1) {
+    dot += a.num[i] * b.num[i];
+    normA += a.num[i] * a.num[i];
+    normB += b.num[i] * b.num[i];
+  }
+
+  for (const [k, va] of a.tokens) {
+    normA += va * va;
+    const vb = b.tokens.get(k);
+    if (vb) dot += va * vb;
+  }
+  for (const vb of b.tokens.values()) {
+    normB += vb * vb;
+  }
+
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+export function computeTrackCosineSimilarity(a: Track, b: Track): number {
+  return cosineSimVectors(buildTrackFeatureVector(a), buildTrackFeatureVector(b));
+}
+
+export function recommendTracksByCosineSimilarity(params: {
+  candidates: Track[];
+  seedTracks: Track[];
+  excludeIds?: Set<string>;
+  skippedIds?: Set<string>;
+  limit?: number;
+}): Track[] {
+  const {
+    candidates,
+    seedTracks,
+    excludeIds = new Set<string>(),
+    skippedIds = new Set<string>(),
+    limit = 14,
+  } = params;
+
+  const unique = deduplicateTracksByIdentity(candidates).filter((t) => !excludeIds.has(t.id));
+  if (unique.length === 0) return [];
+  if (seedTracks.length === 0) return unique.slice(0, limit);
+
+  // Build centroid taste vector from seed tracks (Content-Based Cosine Similarity)
+  const seedVecs = seedTracks.slice(0, 12).map(buildTrackFeatureVector);
+  const centroid: TrackFeatureVector = {
+    num: [0, 0, 0, 0, 0],
+    tokens: new Map<string, number>(),
+  };
+  for (const v of seedVecs) {
+    for (let i = 0; i < centroid.num.length; i += 1) {
+      centroid.num[i] += v.num[i] / seedVecs.length;
+    }
+    for (const [k, val] of v.tokens) {
+      centroid.tokens.set(k, (centroid.tokens.get(k) ?? 0) + val / seedVecs.length);
+    }
+  }
+
+  const scored = unique.map((track) => {
+    const sim = cosineSimVectors(centroid, buildTrackFeatureVector(track));
+    const penalty = skippedIds.has(track.id) ? -0.6 : 0;
+    return {
+      track,
+      score: sim + penalty,
+      artistKey: normalizePrimaryArtist(track.artistName) || track.artistId,
+    };
+  });
+  scored.sort((a, b) => b.score - a.score);
+
+  const out: Track[] = [];
+  const remaining = [...scored];
+  let lastArtist = '';
+  while (remaining.length > 0 && out.length < limit) {
+    let idx = remaining.findIndex((item) => item.artistKey !== lastArtist);
+    if (idx === -1) idx = 0;
+    const [picked] = remaining.splice(idx, 1);
+    out.push(picked.track);
+    lastArtist = picked.artistKey;
+  }
+  return out;
 }

@@ -1,9 +1,10 @@
-import React from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, ICON_SIZES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, ICON_SIZES, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from './Artwork';
+import { LiquidGlassSurface } from './LiquidGlassSurface';
 
 export const TrackMenuModal: React.FC = () => {
   const {
@@ -20,7 +21,30 @@ export const TrackMenuModal: React.FC = () => {
     toggleLikeTrack,
     setPlaylistPickerTrack,
     navigate,
+    themeColors,
   } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
+  const [morphScale] = useState(() => new Animated.Value(0.92));
+  const [morphOpacity] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    if (!menuTrack) return;
+    morphScale.setValue(0.92);
+    morphOpacity.setValue(0);
+    Animated.parallel([
+      Animated.spring(morphScale, {
+        toValue: 1,
+        friction: 8,
+        tension: 210,
+        useNativeDriver: Platform.OS !== 'web',
+      }),
+      Animated.timing(morphOpacity, {
+        toValue: 1,
+        duration: 150,
+        useNativeDriver: Platform.OS !== 'web',
+      }),
+    ]).start();
+  }, [menuTrack, morphScale, morphOpacity]);
 
   if (!menuTrack) return null;
   const { track, queueOffset } = menuTrack;
@@ -38,7 +62,19 @@ export const TrackMenuModal: React.FC = () => {
   return (
     <Modal visible transparent animationType="fade" onRequestClose={close}>
       <Pressable style={styles.backdrop} onPress={close}>
-        <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
+        <Animated.View
+          style={{
+            opacity: morphOpacity,
+            transform: [{ scale: morphScale }],
+          }}
+        >
+          <Pressable onPress={(e) => e.stopPropagation()}>
+            <LiquidGlassSurface
+              variant="sheet"
+              borderRadius={RADII.lg}
+              fallbackBackgroundColor={themeColors.bgElevated}
+              style={styles.sheet}
+            >
           <View style={styles.header}>
             <Artwork
               uri={track.artworkUrl}
@@ -146,13 +182,15 @@ export const TrackMenuModal: React.FC = () => {
               <Text style={styles.itemText}>Go to Album</Text>
             </Pressable>
           </ScrollView>
-        </Pressable>
+            </LiquidGlassSurface>
+          </Pressable>
+        </Animated.View>
       </Pressable>
     </Modal>
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.68)',

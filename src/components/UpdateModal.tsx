@@ -1,10 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { usePlayer } from '../context/PlayerContext';
 import { AppUpdateInfo, checkForGitHubUpdate, getCurrentAppVersion, markUpdateDownloaded } from '../services/updateService';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { COLORS, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 
 export const UpdateModal: React.FC = () => {
+  const { themeColors } = usePlayer();
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
   const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
   const [dismissed, setDismissed] = useState(false);
 
@@ -87,7 +90,7 @@ export const UpdateModal: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.72)',

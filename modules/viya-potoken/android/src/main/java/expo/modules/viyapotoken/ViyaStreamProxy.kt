@@ -21,7 +21,7 @@ internal object ViyaStreamProxy {
     private const val TAG = "ViyaStreamProxy"
     private const val INITIAL_CHUNK_BYTES = 65_536L
     private const val STREAM_CHUNK_BYTES = 524_288L
-    private const val MAX_DISK_CACHE_BYTES = 150L * 1024L * 1024L
+    private const val MAX_DISK_CACHE_SONGS = 50
 
     @Volatile
     private var audioCacheDir: File? = null
@@ -171,16 +171,14 @@ internal object ViyaStreamProxy {
 
     private fun evictCacheIfNeeded(dir: File) {
         val files = dir.listFiles()?.filter { it.name.endsWith(".audio") }?.toMutableList() ?: return
-        var total = files.sumOf { it.length() }
-        if (total <= MAX_DISK_CACHE_BYTES) return
+        if (files.size <= MAX_DISK_CACHE_SONGS) return
         files.sortBy { it.lastModified() }
-        for (f in files) {
-            if (total <= MAX_DISK_CACHE_BYTES * 8 / 10) break
-            val len = f.length()
+        val toRemove = files.size - MAX_DISK_CACHE_SONGS
+        for (i in 0 until toRemove) {
+            val f = files[i]
             val mimeFile = File(dir, f.name.removeSuffix(".audio") + ".mime")
             if (f.delete()) {
                 mimeFile.delete()
-                total -= len
             }
         }
     }

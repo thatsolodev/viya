@@ -1,15 +1,19 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SEARCH_GENRES } from '../data/catalog';
 import { usePlayer } from '../context/PlayerContext';
 import { SpotifySearchResults, searchSpotify } from '../services/spotifyService';
+import { PodcastSearchResult, searchPodcasts } from '../services/podcastService';
 import { AiMusicResponse, askMusicAssistant } from '../services/aiAssistantService';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
+import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { MediaCard } from '../components/MediaCard';
 import { RecognizeSongModal } from '../components/RecognizeSongModal';
 import { TrackRow } from '../components/TrackRow';
+import { ViyaLoader } from '../components/ViyaLoader';
+import { startNativeVoiceSearch } from '../../modules/viya-potoken';
 
 interface SearchScreenProps {
   isDesktop: boolean;
@@ -17,17 +21,91 @@ interface SearchScreenProps {
 
 const SUGGESTED_QUERIES = ['Blinding Lights', 'Tame Impala', 'Daft Punk', 'Lofi Beats', 'Coldplay'];
 
+const cleanVoiceQuery = (raw: string): string =>
+  raw
+    .replace(/[.,!?;:]+$/g, '')
+    .replace(/\s*[.,]+\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
 export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(false);
   const [gridWidth, setGridWidth] = useState(0);
   const [searching, setSearching] = useState(false);
   const [remoteResults, setRemoteResults] = useState<SpotifySearchResults | null>(null);
+  const [podcastResults, setPodcastResults] = useState<PodcastSearchResult | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<AiMusicResponse | null>(null);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
   const [recognizeOpen, setRecognizeOpen] = useState(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const searchInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+
+  const startVoiceSearch = async () => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const win = window as unknown as {
+        SpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          maxAlternatives: number;
+          onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          maxAlternatives: number;
+          onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+        };
+      };
+      const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+      if (SpeechRec) {
+        try {
+          const rec = new SpeechRec();
+          rec.lang = 'en-US';
+          rec.interimResults = false;
+          rec.maxAlternatives = 1;
+          setVoiceListening(true);
+          rec.onresult = (ev) => {
+            const raw = ev.results?.[0]?.[0]?.transcript || '';
+            const spoken = cleanVoiceQuery(raw);
+            if (spoken) setQuery(spoken);
+          };
+          rec.onerror = () => setVoiceListening(false);
+          rec.onend = () => setVoiceListening(false);
+          rec.start();
+          return;
+        } catch {
+          setVoiceListening(false);
+        }
+      }
+    }
+
+    if (Platform.OS === 'android') {
+      setVoiceListening(true);
+      try {
+        const spokenRaw = await startNativeVoiceSearch();
+        const spoken = spokenRaw ? cleanVoiceQuery(spokenRaw) : '';
+        if (spoken) {
+          setQuery(spoken);
+        } else {
+          searchInputRef.current?.focus();
+        }
+      } finally {
+        setVoiceListening(false);
+      }
+      return;
+    }
+
+    searchInputRef.current?.focus();
+  };
 
   const {
     catalogTracks,
@@ -43,7 +121,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
     likedTrackIds,
     skippedTrackIds,
     createAiPlaylist,
+    themeColors,
   } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   const runAiPrompt = async (promptText: string) => {
     const clean = promptText.trim();
@@ -89,10 +170,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
       if (active) setSearching(true);
     });
     const timer = setTimeout(() => {
-      searchSpotify(trimmed, 16)
-        .then((res) => {
+      Promise.all([
+        searchSpotify(trimmed, 16),
+        searchPodcasts(trimmed, 6).catch(() => ({ episodes: [], shows: [] })),
+      ])
+        .then(([res, podRes]) => {
           if (!active) return;
           setRemoteResults(res);
+          setPodcastResults(podRes);
           registerDiscoveryResults(res);
         })
         .catch(() => {
@@ -132,11 +217,12 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
 
   const results = trimmed ? remoteResults : null;
   const hasResults = Boolean(
-    results &&
+    (results &&
       (results.tracks.length > 0 ||
         results.artists.length > 0 ||
         results.albums.length > 0 ||
-        results.playlists.length > 0)
+        results.playlists.length > 0)) ||
+      (podcastResults && podcastResults.episodes.length > 0)
   );
 
   return (
@@ -144,38 +230,59 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
       style={styles.container}
       contentContainerStyle={[styles.content, !isDesktop && styles.contentMobile]}
       showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
     >
       <Text style={styles.pageTitle}>Search</Text>
 
       {/* Search Bar */}
-      <View style={[styles.searchBar, focused && styles.searchBarFocused]}>
+      <LiquidGlassSurface
+        variant="smoky"
+        borderRadius={RADII.pill}
+        fallbackBackgroundColor={themeColors.bgInput}
+        style={[styles.searchBar, focused && styles.searchBarFocused]}
+      >
         <Ionicons name="search" size={ICON_SIZES.md} color={COLORS.textSecondary} />
         <TextInput
+          ref={searchInputRef}
           value={query}
           onChangeText={setQuery}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          placeholder="What do you want to listen to?"
+          placeholder={voiceListening ? 'Listening for song name…' : 'What do you want to listen to?'}
           placeholderTextColor={COLORS.textSecondary}
           style={[
             styles.input,
             Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null,
           ]}
         />
-        {Boolean(trimmed) && searching && <ActivityIndicator size="small" color={COLORS.accent} />}
+        {Boolean(trimmed) && searching && <ViyaLoader size="small" />}
         {query.length > 0 && (
           <Pressable onPress={() => setQuery('')} accessibilityLabel="Clear search">
             <Ionicons name="close-circle" size={ICON_SIZES.md} color={COLORS.textSecondary} />
           </Pressable>
         )}
         <Pressable
-          onPress={() => setRecognizeOpen(true)}
-          accessibilityLabel="Recognize song with microphone"
-          style={{ paddingLeft: SPACING.xs }}
+          onPress={(e) => {
+            e.stopPropagation();
+            startVoiceSearch();
+          }}
+          hitSlop={10}
+          accessibilityLabel="Voice search"
+          style={{
+            width: 36,
+            height: 36,
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
         >
-          <Ionicons name="mic-outline" size={ICON_SIZES.md} color={COLORS.accent} />
+          <Ionicons
+            name={voiceListening ? 'mic' : 'mic-outline'}
+            size={ICON_SIZES.md}
+            color={voiceListening ? COLORS.accent : COLORS.textSecondary}
+          />
         </Pressable>
-      </View>
+      </LiquidGlassSurface>
 
       <RecognizeSongModal visible={recognizeOpen} onClose={() => setRecognizeOpen(false)} />
 
@@ -193,15 +300,29 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
               </Pressable>
             ))}
             <Pressable
+              onPress={() => setRecognizeOpen(true)}
+              style={[
+                styles.suggestionChip,
+                { flexDirection: 'row', alignItems: 'center', gap: 5 },
+              ]}
+            >
+              <Ionicons name="radio-outline" size={14} color={COLORS.textPrimary} />
+              <Text style={styles.suggestionText}>Identify</Text>
+            </Pressable>
+            <Pressable
               onPress={() => setAiPanelOpen((prev) => !prev)}
               style={[
                 styles.suggestionChip,
-                { borderColor: COLORS.accent },
-                aiPanelOpen && { backgroundColor: COLORS.accentMuted },
+                aiPanelOpen && { backgroundColor: COLORS.textPrimary },
               ]}
             >
-              <Text style={[styles.suggestionText, { color: COLORS.accent }]}>
-                {aiPanelOpen ? 'Hide AI' : 'Ask AI'}
+              <Text
+                style={[
+                  styles.suggestionText,
+                  aiPanelOpen && { color: COLORS.textInverse },
+                ]}
+              >
+                {aiPanelOpen ? 'Hide Assistant' : 'Ask AI'}
               </Text>
             </Pressable>
           </View>
@@ -292,7 +413,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
               </ScrollView>
 
               {aiLoading ? (
-                <ActivityIndicator color={COLORS.accent} />
+                <ViyaLoader size="medium" label="Curating tracks…" />
               ) : aiResult ? (
                 <>
                   <Text style={styles.emptySubtitle}>{aiResult.message}</Text>
@@ -355,7 +476,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
         <View style={styles.resultsWrap}>
           <View style={[styles.topSplit, !isDesktop && styles.topSplitMobile]}>
             {results.artists[0] ? (
-              <View style={styles.topResultCol}>
+              <View style={[styles.topResultCol, isDesktop && styles.topResultColDesktop]}>
                 <Text style={styles.sectionTitle}>Top result</Text>
                 <Pressable
                   onPress={() => navigate({ name: 'artist', id: results.artists[0].id })}
@@ -376,7 +497,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
                 </Pressable>
               </View>
             ) : results.tracks[0] ? (
-              <View style={styles.topResultCol}>
+              <View style={[styles.topResultCol, isDesktop && styles.topResultColDesktop]}>
                 <Text style={styles.sectionTitle}>Top result</Text>
                 <Pressable
                   onPress={() => playTrack(results.tracks[0], results.tracks)}
@@ -399,7 +520,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
             ) : null}
 
             {results.tracks.length > 0 && (
-              <View style={styles.songsCol}>
+              <View style={[styles.songsCol, isDesktop && styles.songsColDesktop]}>
                 <Text style={styles.sectionTitle}>Songs</Text>
                 <View style={styles.songsList}>
                   {results.tracks.slice(0, 5).map((track, idx) => (
@@ -500,13 +621,32 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
               </ScrollView>
             </>
           )}
+
+          {podcastResults && podcastResults.episodes.length > 0 && (
+            <>
+              <Text style={styles.sectionTitle}>Podcast episodes</Text>
+              <View style={styles.songsList}>
+                {podcastResults.episodes.slice(0, 5).map((ep, idx) => (
+                  <TrackRow
+                    key={ep.id}
+                    track={ep}
+                    index={idx}
+                    showIndex={false}
+                    showAlbum
+                    compact
+                    onPlay={() => playTrack(ep, podcastResults.episodes)}
+                  />
+                ))}
+              </View>
+            </>
+          )}
         </View>
       )}
     </ScrollView>
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },
@@ -516,6 +656,7 @@ const styles = StyleSheet.create({
   },
   contentMobile: {
     paddingHorizontal: SPACING.md,
+    paddingBottom: 156,
   },
   pageTitle: {
     ...TYPOGRAPHY.h1,
@@ -537,7 +678,7 @@ const styles = StyleSheet.create({
   },
   searchBarFocused: {
     borderColor: COLORS.borderFocus,
-    backgroundColor: '#2A2A2A',
+    backgroundColor: COLORS.bgHover,
   },
   input: {
     flex: 1,
@@ -623,6 +764,9 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
   },
   topResultCol: {
+    width: '100%',
+  },
+  topResultColDesktop: {
     flex: 1,
     minWidth: 240,
   },
@@ -631,6 +775,8 @@ const styles = StyleSheet.create({
     borderRadius: RADII.md,
     padding: SPACING.lg,
     gap: SPACING.sm,
+    borderWidth: 1,
+    borderColor: COLORS.borderSubtle,
   },
   topResultTitle: {
     ...TYPOGRAPHY.h1,
@@ -644,7 +790,7 @@ const styles = StyleSheet.create({
   },
   badge: {
     alignSelf: 'flex-start',
-    backgroundColor: 'rgba(0,0,0,0.45)',
+    backgroundColor: COLORS.bgActive,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: RADII.pill,
@@ -655,6 +801,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   songsCol: {
+    width: '100%',
+  },
+  songsColDesktop: {
     flex: 1.6,
   },
   songsList: {

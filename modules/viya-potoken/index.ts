@@ -38,6 +38,10 @@ interface ViyaPoTokenNativeModule {
     headers: Record<string, string>
   ): Promise<string | null>;
   clearAudioCache(): Promise<boolean>;
+  recognizeWithShazam(): Promise<{ title: string; artist: string } | null>;
+  setNativeEqualizer(gainsDb: number[]): Promise<boolean>;
+  setNativeSpatialSurround(enabled: boolean): Promise<boolean>;
+  startVoiceSearch(): Promise<string | null>;
 }
 
 const nativeModule =
@@ -73,6 +77,42 @@ export async function clearNativeAudioCache(): Promise<boolean> {
     return await nativeModule.clearAudioCache();
   } catch {
     return false;
+  }
+}
+
+export async function setNativeEqualizer(gainsDb: number[]): Promise<boolean> {
+  if (!nativeModule?.setNativeEqualizer) return false;
+  try {
+    return await nativeModule.setNativeEqualizer(gainsDb);
+  } catch {
+    return false;
+  }
+}
+
+export async function setNativeSpatialSurround(enabled: boolean): Promise<boolean> {
+  if (!nativeModule?.setNativeSpatialSurround) return false;
+  try {
+    return await nativeModule.setNativeSpatialSurround(enabled);
+  } catch {
+    return false;
+  }
+}
+
+export async function startNativeVoiceSearch(): Promise<string | null> {
+  if (!nativeModule?.startVoiceSearch) return null;
+  try {
+    return await nativeModule.startVoiceSearch();
+  } catch {
+    return null;
+  }
+}
+
+export async function recognizeWithShazam(): Promise<{ title: string; artist: string } | null> {
+  if (!nativeModule?.recognizeWithShazam) return null;
+  try {
+    return await nativeModule.recognizeWithShazam();
+  } catch {
+    return null;
   }
 }
 

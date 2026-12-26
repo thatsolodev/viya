@@ -113,7 +113,7 @@ export async function resolveBestTrackStream(
   track: Track,
   options: StreamResolutionOptions
 ): Promise<ProviderStreamResult | null> {
-  const providers: AudioProvider[] = [saavnAudioProvider, youtubeAudioProvider];
+  const providers: AudioProvider[] = [youtubeAudioProvider, saavnAudioProvider];
   for (const provider of providers) {
     if (!provider.isAvailable()) continue;
     const result = await provider.resolveStream(track, options);

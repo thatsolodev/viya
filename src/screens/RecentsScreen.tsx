@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
 import { formatWrappedShareText } from '../services/wrappedService';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
 
@@ -12,7 +12,9 @@ interface RecentsScreenProps {
 }
 
 export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
-  const { recentlyPlayedTracks, playTrack, clearRecentlyPlayed, navigate, wrappedStats, notify } = usePlayer();
+  const { recentlyPlayedTracks, playTrack, clearRecentlyPlayed, navigate, wrappedStats, notify, themeColors } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
   const [showWrapped, setShowWrapped] = useState(false);
 
   const handleShareWrapped = async () => {
@@ -96,9 +98,11 @@ export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
           }}
         >
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            <View>
-              <Text style={[styles.title, { fontSize: 20 }]}>Your Viya Wrapped</Text>
-              <Text style={styles.subtitle}>Based on your real listening history</Text>
+            <View style={{ gap: 2 }}>
+              <Text style={[styles.title, { fontSize: 20 }]}>Viya Wrapped</Text>
+              <Text style={styles.subtitle}>
+                {`${wrappedStats.totalPlays} plays · ${Math.round(wrappedStats.totalDurationSec / 60)} min · ${wrappedStats.uniqueArtistsCount} artists`}
+              </Text>
             </View>
             <Pressable
               onPress={() => void handleShareWrapped()}
@@ -107,28 +111,6 @@ export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
               <Ionicons name="share-outline" size={15} color={COLORS.textInverse} />
               <Text style={styles.playBtnText}>Share</Text>
             </Pressable>
-          </View>
-
-          <View style={{ flexDirection: 'row', gap: SPACING.sm }}>
-            {[
-              { label: 'Plays', value: `${wrappedStats.totalPlays}` },
-              { label: 'Minutes', value: `${Math.round(wrappedStats.totalDurationSec / 60)}` },
-              { label: 'Artists', value: `${wrappedStats.uniqueArtistsCount}` },
-            ].map((stat) => (
-              <View
-                key={stat.label}
-                style={{
-                  flex: 1,
-                  backgroundColor: COLORS.bgSubtle,
-                  borderRadius: RADII.sm,
-                  padding: SPACING.sm,
-                  alignItems: 'center',
-                }}
-              >
-                <Text style={{ ...TYPOGRAPHY.h2, color: COLORS.accent }}>{stat.value}</Text>
-                <Text style={{ ...TYPOGRAPHY.caption, color: COLORS.textSecondary }}>{stat.label}</Text>
-              </View>
-            ))}
           </View>
 
           {wrappedStats.topTracks.length > 0 && (
@@ -254,7 +236,7 @@ export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },

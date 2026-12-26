@@ -11,12 +11,15 @@ import {
   mergeRadioRecommendations,
   removeUpcomingAtOffset,
   reorderUpcomingQueue,
+  shuffleQueueTail,
+  unshuffleQueueTail,
 } from '../src/context/queueUtils.ts';
 import { loadPlaybackState, savePlaybackState } from '../src/context/playerPersistence.ts';
 import {
   areSameSongIdentity,
   deduplicateTracksByIdentity,
   rankAndDiversifyRadioTracks,
+  recommendTracksByCosineSimilarity,
 } from '../src/services/songIdentity.ts';
 
 function mkTrack(id, title = `Track ${id}`, artist = `Artist ${id}`, durationSec = 180) {
@@ -235,4 +238,27 @@ test('17. Playback persistence preserves surrounding queue and currentIndex', as
   assert.equal(restored.queue[restored.currentIndex].id, 'p2');
   assert.equal(restored.positionSec, 64);
   assert.equal(restored.repeatMode, 'all');
+});
+
+test('18. Shuffle tail + unshuffle restoration & cosine-similarity recommendations', () => {
+  const orig = [mkTrack('1'), mkTrack('2'), mkTrack('3'), mkTrack('4'), mkTrack('5')];
+  const shuffled = shuffleQueueTail(orig, 0, () => 0.25);
+  assert.equal(shuffled[0].id, '1');
+  assert.equal(shuffled.length, 5);
+
+  const restored = unshuffleQueueTail(orig, shuffled, 0);
+  assert.deepEqual(restored.map((t) => t.id), ['1', '2', '3', '4', '5']);
+
+  const seed = mkTrack('s', 'Midnight Drive', 'The Midnight', 220);
+  const sim1 = mkTrack('c1', 'Sunset Cruise', 'The Midnight', 215);
+  const sim2 = mkTrack('c2', 'Other Song', 'Other Artist', 210);
+  const skipped = mkTrack('c3', 'Bad Song', 'The Midnight', 218);
+  const recs = recommendTracksByCosineSimilarity({
+    candidates: [sim2, skipped, sim1],
+    seedTracks: [seed],
+    skippedIds: new Set(['c3']),
+    limit: 3,
+  });
+  assert.equal(recs[0].id, 'c1');
+  assert.equal(recs[recs.length - 1].id, 'c3');
 });

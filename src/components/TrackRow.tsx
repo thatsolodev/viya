@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Track } from '../types/music';
-import { COLORS, ICON_SIZES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { ICON_SIZES, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { formatDuration } from '../utils/format';
 import { usePlayer } from '../context/PlayerContext';
 import { Artwork } from './Artwork';
@@ -44,7 +44,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     setMenuTrack,
     navigate,
     settings,
+    themeColors,
   } = usePlayer();
+  const COLORS = themeColors;
+  const styles = useMemo(() => createStyles(themeColors), [themeColors]);
 
   const isCurrent = currentTrack.id === track.id;
   const isCurrentPlaying = isCurrent && isPlaying;
@@ -217,7 +220,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Animated, BackHandler, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, BackHandler, Easing, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { PlayerProvider, usePlayer } from './src/context/PlayerContext';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from './src/theme/tokens';
@@ -12,6 +12,7 @@ import { JamModal } from './src/components/JamModal';
 import { ImportPlaylistModal } from './src/components/ImportPlaylistModal';
 import { OnboardingModal } from './src/components/OnboardingModal';
 import { PlaylistPickerModal } from './src/components/PlaylistPickerModal';
+import { StartupSplash } from './src/components/StartupSplash';
 import { TrackMenuModal } from './src/components/TrackMenuModal';
 import { UpdateModal } from './src/components/UpdateModal';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -52,6 +53,8 @@ const AppShell: React.FC = () => {
     cycleRepeatMode,
     toggleLikeTrack,
     settings,
+    themeColors,
+    resolvedColorMode,
   } = usePlayer();
 
   // Spotify-style dark scrollbars on web
@@ -215,8 +218,8 @@ const AppShell: React.FC = () => {
       link.rel = 'icon';
       document.head.appendChild(link);
     }
-    link.type = 'image/svg+xml';
-    link.href = '/favicon.svg';
+    link.type = 'image/png';
+    link.href = '/favicon.png';
   }, []);
 
   // Android hardware back button handler: closes modals or pops navigation history before exiting
@@ -253,16 +256,34 @@ const AppShell: React.FC = () => {
   ]);
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
+  const slideAnim = useRef(new Animated.Value(0)).current;
   const routeKey = `${route.name}-${'id' in route ? route.id : ''}`;
 
   useEffect(() => {
-    fadeAnim.setValue(0.86);
-    Animated.timing(fadeAnim, {
-      toValue: 1,
-      duration: settings.hardwareAcceleration ? 150 : 0,
-      useNativeDriver: Platform.OS !== 'web' && settings.hardwareAcceleration,
-    }).start();
-  }, [routeKey, fadeAnim, settings.hardwareAcceleration]);
+    if (!settings.hardwareAcceleration) {
+      fadeAnim.setValue(1);
+      slideAnim.setValue(0);
+      return;
+    }
+    fadeAnim.stopAnimation();
+    slideAnim.stopAnimation();
+    fadeAnim.setValue(0.84);
+    slideAnim.setValue(6);
+    Animated.parallel([
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 140,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+      Animated.timing(slideAnim, {
+        toValue: 0,
+        duration: 140,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [routeKey, fadeAnim, slideAnim, settings.hardwareAcceleration]);
 
   const renderScreen = () => {
     switch (route.name) {
@@ -292,15 +313,32 @@ const AppShell: React.FC = () => {
   };
 
   return (
-    <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>
-      <StatusBar barStyle="light-content" />
+    <SafeAreaView
+      style={[styles.root, { backgroundColor: themeColors.bgBase }]}
+      edges={['top', 'left', 'right']}
+    >
+      <StatusBar barStyle={resolvedColorMode === 'light' ? 'dark-content' : 'light-content'} />
 
-      <View style={styles.workspace}>
+      <View key={`mode-${resolvedColorMode}`} style={styles.workspace}>
         {isDesktop && <DesktopSidebar />}
 
-        <View style={[styles.mainPanel, !isDesktop && styles.mainPanelMobile]}>
+        <View
+          style={[
+            styles.mainPanel,
+            !isDesktop && styles.mainPanelMobile,
+            { backgroundColor: themeColors.bgSurface },
+          ]}
+        >
           <TopBar isDesktop={isDesktop} />
-          <Animated.View style={[styles.screenWrap, { opacity: fadeAnim }]}>
+          <Animated.View
+            style={[
+              styles.screenWrap,
+              {
+                opacity: fadeAnim,
+                transform: [{ translateY: slideAnim }],
+              },
+            ]}
+          >
             {renderScreen()}
           </Animated.View>
         </View>
@@ -315,6 +353,7 @@ const AppShell: React.FC = () => {
       <PlaylistPickerModal />
       <TrackMenuModal />
       <UpdateModal />
+      <StartupSplash />
 
       {notice && (
         <View style={[styles.toast, isDesktop && styles.toastDesktop]} pointerEvents="none">
@@ -360,7 +399,7 @@ const styles = StyleSheet.create({
   },
   toast: {
     position: 'absolute',
-    bottom: 132,
+    bottom: 148,
     alignSelf: 'center',
     backgroundColor: '#282828',
     borderRadius: RADII.sm,

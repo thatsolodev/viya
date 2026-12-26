@@ -599,7 +599,10 @@ export async function buildMeldSongRadioQueue(
   }
 
   const seedTop = seedOverview.topTracks.filter((t) => t.id !== seedTrack.id).slice(0, 5);
-  const baseCandidates = deduplicateTracksByIdentity([...relatedTracks, ...seedTop], seedTrack);
+  const baseCandidates = deduplicateTracksByIdentity(
+    [...relatedTracks, ...seedTop],
+    seedTrack
+  );
   const extraSearchTracks =
     baseCandidates.length < 8 ? await fetchSpotifyRadioFallbackTracks(seedTrack) : [];
 
