@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlaybackProgress, usePlayer } from '../context/PlayerContext';
+import { useTheme } from '../context/ThemeContext';
 import { useSwipeTrack } from '../hooks/useSwipeTrack';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { formatDuration } from '../utils/format';
 import { Artwork } from './Artwork';
 import { InteractiveSlider } from './InteractiveSlider';
@@ -47,7 +48,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
   const {
     currentTrack,
     isPlaying,
-    positionSec,
+    isBuffering,
     durationSec,
     volume,
     isMuted,
@@ -77,6 +78,10 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
     setNowPlayingModalOpen,
   } = usePlayer();
 
+  const { positionSec } = usePlaybackProgress();
+  const { colors: COLORS, isDark } = useTheme();
+  const colors = COLORS;
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const liked = isTrackLiked(currentTrack.id);
   const progress = durationSec > 0 ? Math.min(1, positionSec / durationSec) : 0;
   const { translateX: miniTranslateX, panHandlers: miniSwipeHandlers } = useSwipeTrack({
@@ -87,7 +92,24 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
 
   if (!isDesktop) {
     return (
-      <View style={[styles.mobileMiniPlayer, { backgroundColor: COLORS.bgMiniPlayer }]} {...miniSwipeHandlers}>
+      <View
+        style={[
+          styles.mobileMiniPlayer,
+          {
+            backgroundColor: colors.bgMiniPlayer,
+            borderColor: colors.borderSubtle,
+            borderWidth: 1,
+            marginHorizontal: 12,
+            borderRadius: RADII.md,
+            shadowColor: '#17140F',
+            shadowOpacity: isDark ? 0 : 0.08,
+            shadowRadius: isDark ? 0 : 12,
+            shadowOffset: { width: 0, height: 4 },
+            elevation: isDark ? 0 : 4,
+          },
+        ]}
+        {...miniSwipeHandlers}
+      >
         <Pressable
           onPress={() => setNowPlayingModalOpen(true)}
           style={{ flex: 1, justifyContent: 'space-between' }}
@@ -101,17 +123,17 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
           />
           <View style={styles.mobileTrackInfo}>
             <View style={styles.mobileTitleRow}>
-              <Text numberOfLines={1} style={styles.trackTitle}>
+              <Text numberOfLines={1} style={[styles.trackTitle, { color: colors.textPrimary }]}>
                 {currentTrack.title}
               </Text>
               {radioSeed && (
                 <View style={styles.miniRadioBadge}>
-                  <Ionicons name="radio" size={9} color={COLORS.textInverse} />
-                  <Text style={styles.miniRadioText}>RADIO</Text>
+                  <Ionicons name="radio" size={9} color={colors.textInverse} />
+                  <Text style={[styles.miniRadioText, { color: colors.textInverse }]}>RADIO</Text>
                 </View>
               )}
             </View>
-            <Text numberOfLines={1} style={styles.trackArtist}>
+            <Text numberOfLines={1} style={[styles.trackArtist, { color: colors.textSecondary }]}>
               {currentTrack.artistName}
             </Text>
           </View>
@@ -168,13 +190,17 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
                 togglePlayPause();
               }}
               style={styles.mobileIconBtn}
-              accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+              accessibilityLabel={isBuffering ? 'Buffering' : isPlaying ? 'Pause' : 'Play'}
             >
-              <Ionicons
-                name={isPlaying ? 'pause' : 'play'}
-                size={21}
-                color={COLORS.textPrimary}
-              />
+              {isBuffering ? (
+                <ActivityIndicator size="small" color={colors.accent} />
+              ) : (
+                <Ionicons
+                  name={isPlaying ? 'pause' : 'play'}
+                  size={21}
+                  color={colors.textPrimary}
+                />
+              )}
             </Pressable>
           </View>
           </Animated.View>
@@ -187,7 +213,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
   }
 
   return (
-    <View style={styles.desktopBar}>
+    <View style={[styles.desktopBar, { backgroundColor: colors.bgPlaybackBar, borderTopColor: colors.borderSubtle }]}>
       {/* Left: Now Playing Info + Like, Radio, Add to Queue */}
       <View style={styles.leftCol}>
         <Pressable
@@ -285,17 +311,22 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
             onPress={togglePlayPause}
             style={({ pressed }) => [
               styles.playPauseBtn,
+              { backgroundColor: colors.textPrimary },
               pressed && { transform: [{ scale: 0.94 }] },
               Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
             ]}
-            accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+            accessibilityLabel={isBuffering ? 'Buffering' : isPlaying ? 'Pause' : 'Play'}
           >
-            <Ionicons
-              name={isPlaying ? 'pause' : 'play'}
-              size={20}
-              color={COLORS.textInverse}
-              style={!isPlaying ? { marginLeft: 2 } : undefined}
-            />
+            {isBuffering ? (
+              <ActivityIndicator size="small" color={colors.textInverse} />
+            ) : (
+              <Ionicons
+                name={isPlaying ? 'pause' : 'play'}
+                size={20}
+                color={colors.textInverse}
+                style={!isPlaying ? { marginLeft: 2 } : undefined}
+              />
+            )}
           </Pressable>
 
           <Pressable
@@ -469,7 +500,7 @@ export const PlaybackBar: React.FC<PlaybackBarProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   desktopBar: {
     height: LAYOUT.playbackBarHeight,
     backgroundColor: COLORS.bgPlaybackBar,

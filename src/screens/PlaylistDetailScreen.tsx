@@ -1,8 +1,9 @@
-import React, { useEffect } from 'react';
+import React, { useMemo,  useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { formatTotalDuration } from '../utils/format';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
@@ -16,6 +17,8 @@ export const PlaylistDetailScreen: React.FC<PlaylistDetailScreenProps> = ({
   playlistId,
   isDesktop,
 }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const {
     getPlaylistById,
     catalogTracks,
@@ -156,7 +159,7 @@ export const PlaylistDetailScreen: React.FC<PlaylistDetailScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },

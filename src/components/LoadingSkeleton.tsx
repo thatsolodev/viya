@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useMemo,  useEffect, useState } from 'react';
 import { Animated, StyleSheet, View, ViewStyle } from 'react-native';
-import { COLORS, RADII } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, RADII } from '../theme/tokens';
 
 interface SkeletonProps {
   width: number | string;
@@ -15,6 +16,8 @@ export const SkeletonBlock: React.FC<SkeletonProps> = ({
   borderRadius = RADII.xs,
   style,
 }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const [opacity] = useState(() => new Animated.Value(0.35));
 
   useEffect(() => {
@@ -44,7 +47,10 @@ export const SkeletonBlock: React.FC<SkeletonProps> = ({
   );
 };
 
-export const HomeSectionSkeleton: React.FC = () => (
+export const HomeSectionSkeleton: React.FC = () => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
+  return (
   <View style={styles.section}>
     <SkeletonBlock width={180} height={24} style={{ marginBottom: 14 }} />
     <View style={styles.row}>
@@ -57,9 +63,10 @@ export const HomeSectionSkeleton: React.FC = () => (
       ))}
     </View>
   </View>
-);
+  );
+};
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   block: {
     backgroundColor: COLORS.bgSubtle,
   },

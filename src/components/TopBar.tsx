@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY, ThemePalette } from '../theme/tokens';
 import { ViyaLogo } from './ViyaLogo';
 
 interface TopBarProps {
@@ -10,7 +11,7 @@ interface TopBarProps {
   title?: string;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
+export const TopBar: React.FC<TopBarProps> = ({ isDesktop }) => {
   const {
     canGoBack,
     canGoForward,
@@ -18,9 +19,9 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
     goForward,
     navigate,
     route,
-    jamSession,
-    setJamModalOpen,
   } = usePlayer();
+  const { colors: COLORS, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS, isDark), [COLORS, isDark]);
 
   return (
     <View style={[styles.bar, !isDesktop && styles.barMobile]}>
@@ -68,27 +69,6 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
 
       <View style={styles.right}>
         <Pressable
-          onPress={() => setJamModalOpen(true)}
-          style={[
-            styles.iconPill,
-            jamSession && styles.iconPillActive,
-            Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
-          ]}
-          accessibilityLabel="Audio Jam"
-        >
-          <Ionicons
-            name="people-outline"
-            size={ICON_SIZES.sm}
-            color={jamSession ? COLORS.accent : COLORS.textPrimary}
-          />
-          {isDesktop && (
-            <Text style={[styles.pillText, jamSession && { color: COLORS.accent }]}>
-              {jamSession ? `Jam · ${jamSession.code}` : 'Jam'}
-            </Text>
-          )}
-        </Pressable>
-
-        <Pressable
           onPress={() => {
             if (route.name === 'queue') {
               goBack();
@@ -133,115 +113,118 @@ export const TopBar: React.FC<TopBarProps> = ({ isDesktop, title }) => {
           />
         </Pressable>
 
-        <Pressable
-          onPress={() => {
-            if (route.name === 'settings') {
-              goBack();
-            } else {
-              navigate({ name: 'settings' });
-            }
-          }}
-          style={[
-            styles.circleBtn,
-            route.name === 'settings' && styles.circleBtnActive,
-            Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
-          ]}
-          accessibilityLabel="Open Settings"
-        >
-          <Ionicons
-            name="settings-outline"
-            size={18}
-            color={route.name === 'settings' ? COLORS.accent : COLORS.textPrimary}
-          />
-        </Pressable>
+        {isDesktop && (
+          <Pressable
+            onPress={() => {
+              if (route.name === 'settings') {
+                goBack();
+              } else {
+                navigate({ name: 'settings' });
+              }
+            }}
+            style={[
+              styles.circleBtn,
+              route.name === 'settings' && styles.circleBtnActive,
+              Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : null,
+            ]}
+            accessibilityLabel="Open Settings"
+          >
+            <Ionicons
+              name="settings-outline"
+              size={18}
+              color={route.name === 'settings' ? COLORS.accent : COLORS.textPrimary}
+            />
+          </Pressable>
+        )}
       </View>
     </View>
   );
 };
 
-const styles = StyleSheet.create({
-  bar: {
-    height: LAYOUT.headerHeight,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: SPACING.xl,
-  },
-  barMobile: {
-    height: 54,
-    paddingHorizontal: SPACING.md,
-  },
-  left: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  navArrows: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.xs,
-  },
-  circleBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(0,0,0,0.65)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  circleBtnDisabled: {
-    opacity: 0.4,
-  },
-  circleBtnActive: {
-    backgroundColor: COLORS.bgActive,
-  },
-  mobileBrand: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.xs,
-  },
-  mobileBrandText: {
-    ...TYPOGRAPHY.h3,
-    color: COLORS.textPrimary,
-    fontWeight: '800',
-    letterSpacing: -0.4,
-  },
-  avatar: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: COLORS.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: {
-    color: COLORS.textInverse,
-    fontWeight: '800',
-    fontSize: 13,
-  },
-  mobileTitle: {
-    ...TYPOGRAPHY.h2,
-    color: COLORS.textPrimary,
-  },
-  right: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.xs,
-  },
-  iconPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: RADII.pill,
-    backgroundColor: 'rgba(0,0,0,0.55)',
-  },
-  iconPillActive: {
-    backgroundColor: COLORS.bgActive,
-  },
-  pillText: {
-    ...TYPOGRAPHY.caption,
-    color: COLORS.textPrimary,
-    fontWeight: '700',
-  },
-});
+const createStyles = (COLORS: ThemePalette, isDark: boolean) =>
+  StyleSheet.create({
+    bar: {
+      height: LAYOUT.headerHeight,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: SPACING.xl,
+    },
+    barMobile: {
+      height: 54,
+      paddingHorizontal: SPACING.md,
+    },
+    left: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    navArrows: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.xs,
+    },
+    circleBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(17,19,21,0.07)',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    circleBtnDisabled: {
+      opacity: 0.4,
+    },
+    circleBtnActive: {
+      backgroundColor: COLORS.bgActive,
+    },
+    mobileBrand: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.xs,
+    },
+    mobileBrandText: {
+      ...TYPOGRAPHY.h3,
+      color: COLORS.textPrimary,
+      fontWeight: '800',
+      letterSpacing: -0.4,
+    },
+    avatar: {
+      width: 30,
+      height: 30,
+      borderRadius: 15,
+      backgroundColor: COLORS.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    avatarText: {
+      color: COLORS.textInverse,
+      fontWeight: '800',
+      fontSize: 13,
+    },
+    mobileTitle: {
+      ...TYPOGRAPHY.h2,
+      color: COLORS.textPrimary,
+    },
+    right: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: SPACING.xs,
+    },
+    iconPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: RADII.pill,
+      backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(17,19,21,0.07)',
+    },
+    iconPillActive: {
+      backgroundColor: COLORS.bgActive,
+    },
+    pillText: {
+      ...TYPOGRAPHY.caption,
+      color: COLORS.textPrimary,
+      fontWeight: '700',
+    },
+  });

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useMemo,  useEffect, useRef, useState } from 'react';
 import {
   GestureResponderEvent,
   LayoutChangeEvent,
@@ -8,7 +8,8 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
-import { COLORS, RADII } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, RADII } from '../theme/tokens';
 
 interface InteractiveSliderProps {
   value: number; // 0..1
@@ -30,11 +31,15 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
   onChange,
   height = 4,
   accentOnHover = true,
-  trackColor = 'rgba(255, 255, 255, 0.22)',
-  fillColor = COLORS.textPrimary,
+  trackColor,
+  fillColor,
   step = 0.05,
   accessibilityLabel,
 }) => {
+  const { colors: COLORS, isDark } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
+  const resolvedTrackColor = trackColor ?? (isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(17, 19, 21, 0.16)');
+  const resolvedFillColor = fillColor ?? COLORS.textPrimary;
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [dragRatio, setDragRatio] = useState<number | null>(null);
@@ -210,10 +215,10 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
   };
 
   const active = hovered || dragging;
-  const activeFill = active && accentOnHover ? COLORS.accent : fillColor;
+  const activeFill = active && accentOnHover ? COLORS.accent : resolvedFillColor;
 
   const trackContent = (
-    <View pointerEvents="none" style={[styles.track, { height, backgroundColor: trackColor }]}>
+    <View pointerEvents="none" style={[styles.track, { height, backgroundColor: resolvedTrackColor }]}>
       <View
         style={[
           styles.fill,
@@ -281,7 +286,7 @@ export const InteractiveSlider: React.FC<InteractiveSliderProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   hitArea: {
     width: '100%',
     paddingVertical: 6,

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useMemo,  useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -12,7 +12,8 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { TrackRow } from '../components/TrackRow';
 
 interface SwipeableQueueRowProps {
@@ -21,6 +22,8 @@ interface SwipeableQueueRowProps {
 }
 
 const SwipeableQueueRow: React.FC<SwipeableQueueRowProps> = ({ onRemove, children }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const [translateX] = useState(() => new Animated.Value(0));
   const onRemoveRef = useRef(onRemove);
   useEffect(() => {
@@ -68,14 +71,20 @@ const SwipeableQueueRow: React.FC<SwipeableQueueRowProps> = ({ onRemove, childre
     })
   );
 
+  const swipeBgOpacity = translateX.interpolate({
+    inputRange: [0, 12],
+    outputRange: [0, 1],
+    extrapolate: 'clamp',
+  });
+
   return (
     <View style={styles.swipeContainer}>
-      <View style={styles.swipeBg}>
-        <Ionicons name="trash-outline" size={18} color={COLORS.textPrimary} />
+      <Animated.View style={[styles.swipeBg, { opacity: swipeBgOpacity }]}>
+        <Ionicons name="trash-outline" size={18} color="#FFFFFF" />
         <Text style={styles.swipeBgText}>Remove</Text>
-      </View>
+      </Animated.View>
       <Animated.View
-        style={[styles.swipeForeground, { transform: [{ translateX }] }]}
+        style={[styles.swipeForeground, { backgroundColor: COLORS.bgBase, transform: [{ translateX }] }]}
         {...(Platform.OS !== 'web' ? panResponder.panHandlers : {})}
       >
         {children}
@@ -89,6 +98,8 @@ interface QueueScreenProps {
 }
 
 export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const {
     currentTrack,
     upNext,
@@ -221,7 +232,7 @@ export const QueueScreen: React.FC<QueueScreenProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },
@@ -308,7 +319,7 @@ const styles = StyleSheet.create({
   },
   swipeBgText: {
     ...TYPOGRAPHY.caption,
-    color: COLORS.textPrimary,
+    color: '#FFFFFF',
     fontWeight: '700',
   },
   swipeForeground: {

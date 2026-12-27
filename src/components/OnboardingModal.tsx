@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useMemo,  useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -15,7 +15,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
 import { Artist } from '../types/music';
 import { fetchArtistsForLanguages, searchSpotify } from '../services/spotifyService';
-import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Artwork } from './Artwork';
 
 const LANGUAGES: Array<{ name: string; native: string; color: string }> = [
@@ -34,6 +35,8 @@ const LANGUAGES: Array<{ name: string; native: string; color: string }> = [
 ];
 
 export const OnboardingModal: React.FC = () => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const { width } = useWindowDimensions();
   const isDesktop = width >= LAYOUT.desktopBreakpoint;
   const {
@@ -348,7 +351,7 @@ export const OnboardingModal: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.84)',

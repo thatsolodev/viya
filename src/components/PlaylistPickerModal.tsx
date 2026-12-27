@@ -11,10 +11,13 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Artwork } from './Artwork';
 
 export const PlaylistPickerModal: React.FC = () => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const {
     playlistPickerTrack,
     setPlaylistPickerTrack,
@@ -159,7 +162,7 @@ export const PlaylistPickerModal: React.FC = () => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.72)',

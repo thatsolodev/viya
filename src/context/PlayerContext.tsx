@@ -23,6 +23,7 @@ import { ViyaWrappedStats, computeViyaWrapped } from '../services/wrappedService
 import { randomToken } from '../utils/crypto';
 import { Album, AppRoute, AppSettings, Artist, JamSession, ListeningRecord, Playlist, RepeatMode, Track } from '../types/music';
 import { streamPlayer } from '../audio/streamPlayer';
+import { spatialAudioEngine } from '../audio/spatialAudioEngine';
 import { ytIframePlayer } from '../audio/ytIframePlayer';
 import {
   ResolvedAudioCandidate,
@@ -91,10 +92,9 @@ interface PlayerContextValue {
   ensureAlbumLoaded: (albumId: string) => Promise<void>;
   ensureArtistLoaded: (artistId: string) => Promise<void>;
 
-  // Playback state
+  // Playback state (progress lives in PlaybackProgressContext to avoid re-renders)
   currentTrack: Track;
   isPlaying: boolean;
-  positionSec: number;
   durationSec: number;
   volume: number;
   isMuted: boolean;
@@ -105,6 +105,7 @@ interface PlayerContextValue {
   isNowPlayingModalOpen: boolean;
   setNowPlayingModalOpen: (open: boolean) => void;
   isResolvingStream: boolean;
+  isBuffering: boolean;
   activeMatch: TrackMatchRecord | null;
   playlistPickerTrack: Track | null;
   setPlaylistPickerTrack: (track: Track | null) => void;
@@ -151,6 +152,7 @@ interface PlayerContextValue {
   nextTrack: () => void;
   prevTrack: () => void;
   seekTo: (seconds: number) => void;
+  seekBy: (deltaSeconds: number) => void;
   setVolume: (vol: number) => void;
   toggleMute: () => void;
   toggleShuffle: () => void;
@@ -203,16 +205,36 @@ interface PlayerContextValue {
 }
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
+const PlaybackProgressContext = createContext<{ positionSec: number; durationSec: number }>({
+  positionSec: 0,
+  durationSec: 0,
+});
 
 const INITIAL_SETTINGS: AppSettings = {
   audioQuality: 'high',
   audioFormat: 'auto',
+  themeMode: 'system',
   crossfadeSeconds: 4,
   gaplessPlayback: true,
   normalizeVolume: true,
   showExplicit: true,
   compactLibrary: false,
   hardwareAcceleration: true,
+  spatialAudio: {
+    enabled: false,
+    abBypass: false,
+    preset: 'music',
+    width: 0.72,
+    height: 0.58,
+    roomSize: 0.35,
+    bass: 0.55,
+  },
+  equalizer: {
+    enabled: false,
+    preset: 'flat',
+    preampDb: 0,
+    bandsDb: [0, 0, 0, 0, 0],
+  },
 };
 
 function mergeById<T extends { id: string }>(prev: T[], incoming: T[]): T[] {
@@ -330,6 +352,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
   const [isNowPlayingModalOpen, setNowPlayingModalOpen] = useState(false);
   const [isResolvingStream, setIsResolvingStream] = useState(false);
+  const [isEngineBuffering, setIsEngineBuffering] = useState(false);
+  const isBuffering = isResolvingStream || isEngineBuffering;
   const [activeMatch, setActiveMatch] = useState<TrackMatchRecord | null>(null);
   const [playlistPickerTrack, setPlaylistPickerTrack] = useState<Track | null>(null);
   const [streamActive, setStreamActive] = useState(false);
@@ -887,6 +911,12 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     currentIndexRef.current = currentIndex;
     repeatModeRef.current = repeatMode;
     settingsRef.current = settings;
+    if (settings.spatialAudio) {
+      spatialAudioEngine.updateSettings(settings.spatialAudio);
+    }
+    if (settings.equalizer) {
+      spatialAudioEngine.updateEqualizer(settings.equalizer);
+    }
     effectiveVolumeRef.current = effectiveVolume;
     isPlayingRef.current = isPlaying;
     shuffleRef.current = shuffle;
@@ -958,6 +988,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         }
         nativePlayingSyncRef.current = playing;
         setIsPlaying(playing);
+      },
+      onBufferingChange: (buffering) => {
+        setIsEngineBuffering(buffering);
       },
       onError: (errMsg) => {
         const trackSnap = currentTrackRef.current;
@@ -1431,7 +1464,13 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       try {
         const { queue: relatedQueue, discoveredArtists } = await buildMeldSongRadioQueue(
           seedTrack,
-          catalogTracks
+          catalogTracks,
+          {
+            listeningHistory,
+            likedTrackIds,
+            skippedTrackIds,
+            recentlyPlayedIds: recentlyPlayedTrackIds,
+          }
         );
         if (discoveredArtists.length > 0) {
           setCatalogArtists((prev) => mergeById(prev, discoveredArtists));
@@ -1440,9 +1479,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         if (pool.length > 0) {
           setCatalogTracks((prev) => mergeById(prev, pool));
           setQueue((prev) => {
-            const recentIds = new Set(prev.slice(-20).map((t) => t.id));
-            recentIds.add(seedTrack.id);
-            const fresh = pool.filter((t) => !recentIds.has(t.id));
+            const queuedIds = new Set(prev.map((t) => t.id));
+            queuedIds.add(seedTrack.id);
+            const fresh = pool.filter((t) => !queuedIds.has(t.id));
             const fallbackPool = pool.filter((t) => t.id !== seedTrack.id);
             const toAppend = (fresh.length > 0 ? fresh : fallbackPool).slice(0, 12);
             if (toAppend.length === 0) return prev;
@@ -1453,8 +1492,8 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         }
       } catch {
         setQueue((prev) => {
-          const recentIds = new Set(prev.slice(-20).map((t) => t.id));
-          const fresh = catalogTracks.filter((t) => !recentIds.has(t.id));
+          const queuedIds = new Set(prev.map((t) => t.id));
+          const fresh = catalogTracks.filter((t) => !queuedIds.has(t.id));
           const toAppend = (fresh.length > 0 ? fresh : catalogTracks).slice(0, 10);
           return toAppend.length > 0 ? [...prev, ...toAppend] : prev;
         });
@@ -1463,7 +1502,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
         setIsLoadingMoreQueue(false);
       }
     },
-    [catalogTracks]
+    [catalogTracks, listeningHistory, likedTrackIds, skippedTrackIds, recentlyPlayedTrackIds]
   );
 
   const loadMoreQueue = useCallback(async () => {
@@ -1635,7 +1674,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   }, [advanceTrack]);
 
   useEffect(() => {
-    if (!isPlaying || streamActive) return;
+    if (!isPlaying || streamActive || isResolvingStream || isEngineBuffering) return;
     const interval = setInterval(() => {
       setPositionSec((prev) => {
         if (prev + 1 >= activeDurationSec) {
@@ -1646,7 +1685,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [isPlaying, streamActive, activeDurationSec]);
+  }, [isPlaying, streamActive, isResolvingStream, isEngineBuffering, activeDurationSec]);
 
   useEffect(() => {
     if (!sleepEndTime) return;
@@ -1871,18 +1910,20 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     setRadioSeed(null);
     const snapshot = radioSnapshotRef.current;
     radioSnapshotRef.current = null;
+    const activeTrack = currentTrackRef.current;
     if (snapshot && snapshot.queue.length > 0) {
-      queueRef.current = snapshot.queue;
-      currentIndexRef.current = snapshot.currentIndex;
-      positionSecRef.current = snapshot.positionSec;
+      const remaining = snapshot.queue.filter((t) => t.id !== activeTrack.id);
+      const nextQueue = activeTrack.id !== FALLBACK_TRACK.id ? [activeTrack, ...remaining] : snapshot.queue;
+      const nextIndex = activeTrack.id !== FALLBACK_TRACK.id ? 0 : snapshot.currentIndex;
+      queueRef.current = nextQueue;
+      currentIndexRef.current = nextIndex;
       shuffleRef.current = snapshot.shuffle;
       repeatModeRef.current = snapshot.repeatMode;
-      setQueue(snapshot.queue);
-      setCurrentIndex(snapshot.currentIndex);
-      setPositionSec(snapshot.positionSec);
+      setQueue(nextQueue);
+      setCurrentIndex(nextIndex);
       setShuffle(snapshot.shuffle);
       setRepeatMode(snapshot.repeatMode);
-      notify('Radio stopped — restored previous queue');
+      notify('Radio stopped');
       return;
     }
     notify('Radio stopped');
@@ -2466,6 +2507,12 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
+      if (patch.spatialAudio) {
+        spatialAudioEngine.updateSettings(next.spatialAudio);
+      }
+      if (patch.equalizer) {
+        spatialAudioEngine.updateEqualizer(next.equalizer);
+      }
       writePersisted('viya_app_settings_v1', next);
       return next;
     });
@@ -2661,7 +2708,6 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     ensureArtistLoaded,
     currentTrack,
     isPlaying,
-    positionSec,
     durationSec: activeDurationSec,
     volume,
     isMuted,
@@ -2672,6 +2718,7 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     isNowPlayingModalOpen,
     setNowPlayingModalOpen,
     isResolvingStream,
+    isBuffering,
     activeMatch,
     moreLikeSection,
     newReleasesForYou,
@@ -2708,6 +2755,9 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     nextTrack,
     prevTrack,
     seekTo,
+    seekBy: (deltaSeconds: number) => {
+      seekTo(Math.max(0, Math.min(activeDurationSec, positionSecRef.current + deltaSeconds)));
+    },
     setVolume,
     toggleMute,
     toggleShuffle,
@@ -2753,8 +2803,23 @@ function deriveArtistsFromTracks(tracks: Track[]): Artist[] {
     getPlaylistById,
   };
 
-  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>;
+  const progressValue = useMemo(
+    () => ({ positionSec, durationSec: activeDurationSec }),
+    [positionSec, activeDurationSec]
+  );
+
+  return (
+    <PlayerContext.Provider value={value}>
+      <PlaybackProgressContext.Provider value={progressValue}>
+        {children}
+      </PlaybackProgressContext.Provider>
+    </PlayerContext.Provider>
+  );
 };
+
+export function usePlaybackProgress(): { positionSec: number; durationSec: number } {
+  return useContext(PlaybackProgressContext);
+}
 
 export function usePlayer(): PlayerContextValue {
   const ctx = useContext(PlayerContext);

@@ -1,6 +1,7 @@
 import type { Album, Artist, ArtistOverview, ListeningRecord, Playlist, Track } from '../types/music';
 import { fetchSpotifyArtistOverview, searchSpotify } from './spotifyService';
 import { deduplicateTracksByIdentity, rankAndDiversifyRadioTracks } from './songIdentity';
+import { readPersisted, writePersisted } from '../utils/storage';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECENT_FACTOR = 3;
@@ -538,11 +539,70 @@ export interface SongRadioContext {
   recentlyPlayedIds?: string[];
 }
 
+const RADIO_HISTORY_STORAGE_KEY = 'viya_radio_history_v1';
+
+export class RadioRecommendationHistory {
+  private recentIds: string[] = [];
+  private readonly maxHistory = 500;
+  private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
+
+  async ensureHydrated(): Promise<void> {
+    if (this.hydrated) return;
+    if (!this.hydratePromise) {
+      this.hydratePromise = readPersisted<string[]>(RADIO_HISTORY_STORAGE_KEY)
+        .then((saved) => {
+          if (Array.isArray(saved) && saved.length > 0) {
+            const merged = [...saved.filter((id) => typeof id === 'string'), ...this.recentIds];
+            this.recentIds = Array.from(new Set(merged)).slice(-this.maxHistory);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.hydrated = true;
+        });
+    }
+    return this.hydratePromise;
+  }
+
+  remember(tracks: Track[]): void {
+    const ids = Array.from(new Set(tracks.map((t) => t.id).filter(Boolean)));
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    this.recentIds = [...this.recentIds.filter((id) => !idSet.has(id)), ...ids].slice(
+      -this.maxHistory
+    );
+    void writePersisted(RADIO_HISTORY_STORAGE_KEY, this.recentIds);
+  }
+
+  /**
+   * Meld v1.0.3 strategy: prefer tracks not recommended in the last 500 radio picks;
+   * if exhausted, sort remaining candidates by least-recently-recommended first.
+   */
+  prioritizeFresh(candidates: Track[]): Track[] {
+    if (!this.recentIds.length || candidates.length <= 1) return candidates;
+    const lastIndex = new Map<string, number>();
+    this.recentIds.forEach((id, idx) => lastIndex.set(id, idx));
+
+    const fresh = candidates.filter((t) => !lastIndex.has(t.id));
+    if (fresh.length >= 10) {
+      return fresh;
+    }
+    const stale = candidates
+      .filter((t) => lastIndex.has(t.id))
+      .sort((a, b) => (lastIndex.get(a.id) ?? -1) - (lastIndex.get(b.id) ?? -1));
+    return [...fresh, ...stale];
+  }
+}
+
+export const radioRecommendationHistory = new RadioRecommendationHistory();
+
 export async function buildMeldSongRadioQueue(
   seedTrack: Track,
   fallbackPool: Track[],
   context?: SongRadioContext
 ): Promise<{ queue: Track[]; discoveredArtists: Artist[] }> {
+  await radioRecommendationHistory.ensureHydrated();
   const primaryArtistName = seedTrack.artistName.split(',')[0].trim() || seedTrack.artistName;
   let seedArtist: Artist = {
     id: seedTrack.artistId,
@@ -571,17 +631,23 @@ export async function buildMeldSongRadioQueue(
 
   if (!seedOverview) {
     const searchedTracks = await fetchSpotifyRadioFallbackTracks(seedTrack);
+    const prioritized = radioRecommendationHistory.prioritizeFresh([
+      ...searchedTracks,
+      ...fallbackPool,
+    ]);
     const ranked = rankAndDiversifyRadioTracks({
       seedTrack,
-      candidates: [...searchedTracks, ...fallbackPool],
+      candidates: prioritized,
       listeningHistory: context?.listeningHistory,
       likedTrackIds: context?.likedTrackIds,
       skippedTrackIds: context?.skippedTrackIds,
       recentlyPlayedIds: context?.recentlyPlayedIds,
       rngSeed: Date.now(),
     });
+    const outQueue = [seedTrack, ...ranked].slice(0, 40);
+    radioRecommendationHistory.remember(outQueue.slice(1));
     return {
-      queue: [seedTrack, ...ranked].slice(0, 40),
+      queue: outQueue,
       discoveredArtists: [],
     };
   }
@@ -604,9 +670,14 @@ export async function buildMeldSongRadioQueue(
     baseCandidates.length < 8 ? await fetchSpotifyRadioFallbackTracks(seedTrack) : [];
 
   const relatedArtistIds = new Set(relatedToFetch.map((a) => a.id));
+  const prioritized = radioRecommendationHistory.prioritizeFresh([
+    ...baseCandidates,
+    ...extraSearchTracks,
+    ...fallbackPool,
+  ]);
   const ranked = rankAndDiversifyRadioTracks({
     seedTrack,
-    candidates: [...baseCandidates, ...extraSearchTracks, ...fallbackPool],
+    candidates: prioritized,
     relatedArtistIds,
     listeningHistory: context?.listeningHistory,
     likedTrackIds: context?.likedTrackIds,
@@ -615,8 +686,10 @@ export async function buildMeldSongRadioQueue(
     rngSeed: Date.now(),
   });
 
+  const outQueue = [seedTrack, ...ranked].slice(0, 40);
+  radioRecommendationHistory.remember(outQueue.slice(1));
   return {
-    queue: [seedTrack, ...ranked].slice(0, 40),
+    queue: outQueue,
     discoveredArtists: relatedToFetch,
   };
 }

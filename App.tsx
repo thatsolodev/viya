@@ -1,33 +1,71 @@
-import React, { useEffect, useRef } from 'react';
-import { Animated, BackHandler, Platform, StatusBar, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Animated, BackHandler, Easing, Platform, StatusBar, StyleSheet, Text, UIManager, View, useWindowDimensions } from 'react-native';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { PlayerProvider, usePlayer } from './src/context/PlayerContext';
+import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from './src/theme/tokens';
 import { DesktopSidebar } from './src/components/DesktopSidebar';
 import { TopBar } from './src/components/TopBar';
 import { PlaybackBar } from './src/components/PlaybackBar';
 import { MobileTabBar } from './src/components/MobileTabBar';
-import { NowPlayingModal } from './src/components/NowPlayingModal';
-import { JamModal } from './src/components/JamModal';
-import { ImportPlaylistModal } from './src/components/ImportPlaylistModal';
-import { OnboardingModal } from './src/components/OnboardingModal';
-import { PlaylistPickerModal } from './src/components/PlaylistPickerModal';
-import { TrackMenuModal } from './src/components/TrackMenuModal';
-import { UpdateModal } from './src/components/UpdateModal';
+import { StartupSplashAnimation } from './src/components/StartupSplashAnimation';
 import { HomeScreen } from './src/screens/HomeScreen';
-import { SearchScreen } from './src/screens/SearchScreen';
-import { LibraryScreen } from './src/screens/LibraryScreen';
-import { PlaylistDetailScreen } from './src/screens/PlaylistDetailScreen';
-import { AlbumDetailScreen } from './src/screens/AlbumDetailScreen';
-import { ArtistDetailScreen } from './src/screens/ArtistDetailScreen';
-import { QueueScreen } from './src/screens/QueueScreen';
-import { LyricsScreen } from './src/screens/LyricsScreen';
-import { RecentsScreen } from './src/screens/RecentsScreen';
-import { SettingsScreen } from './src/screens/SettingsScreen';
+
+const NowPlayingModal = lazy(() =>
+  import('./src/components/NowPlayingModal').then((m) => ({ default: m.NowPlayingModal }))
+);
+const ImportPlaylistModal = lazy(() =>
+  import('./src/components/ImportPlaylistModal').then((m) => ({ default: m.ImportPlaylistModal }))
+);
+const OnboardingModal = lazy(() =>
+  import('./src/components/OnboardingModal').then((m) => ({ default: m.OnboardingModal }))
+);
+const PlaylistPickerModal = lazy(() =>
+  import('./src/components/PlaylistPickerModal').then((m) => ({ default: m.PlaylistPickerModal }))
+);
+const TrackMenuModal = lazy(() =>
+  import('./src/components/TrackMenuModal').then((m) => ({ default: m.TrackMenuModal }))
+);
+const UpdateModal = lazy(() =>
+  import('./src/components/UpdateModal').then((m) => ({ default: m.UpdateModal }))
+);
+const SearchScreen = lazy(() =>
+  import('./src/screens/SearchScreen').then((m) => ({ default: m.SearchScreen }))
+);
+const LibraryScreen = lazy(() =>
+  import('./src/screens/LibraryScreen').then((m) => ({ default: m.LibraryScreen }))
+);
+const PlaylistDetailScreen = lazy(() =>
+  import('./src/screens/PlaylistDetailScreen').then((m) => ({ default: m.PlaylistDetailScreen }))
+);
+const AlbumDetailScreen = lazy(() =>
+  import('./src/screens/AlbumDetailScreen').then((m) => ({ default: m.AlbumDetailScreen }))
+);
+const ArtistDetailScreen = lazy(() =>
+  import('./src/screens/ArtistDetailScreen').then((m) => ({ default: m.ArtistDetailScreen }))
+);
+const QueueScreen = lazy(() =>
+  import('./src/screens/QueueScreen').then((m) => ({ default: m.QueueScreen }))
+);
+const LyricsScreen = lazy(() =>
+  import('./src/screens/LyricsScreen').then((m) => ({ default: m.LyricsScreen }))
+);
+const RecentsScreen = lazy(() =>
+  import('./src/screens/RecentsScreen').then((m) => ({ default: m.RecentsScreen }))
+);
+const SettingsScreen = lazy(() =>
+  import('./src/screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
+);
 
 const AppShell: React.FC = () => {
   const { width } = useWindowDimensions();
   const isDesktop = width >= LAYOUT.desktopBreakpoint;
+  const { colors, isDark } = useTheme();
+  const [showStartup, setShowStartup] = useState(true);
   const {
     route,
     notice,
@@ -36,16 +74,12 @@ const AppShell: React.FC = () => {
     navigate,
     isNowPlayingModalOpen,
     setNowPlayingModalOpen,
-    isJamModalOpen,
-    setJamModalOpen,
     currentTrack,
-    positionSec,
-    durationSec,
     volume,
     togglePlayPause,
     nextTrack,
     prevTrack,
-    seekTo,
+    seekBy,
     setVolume,
     toggleMute,
     toggleShuffle,
@@ -108,10 +142,6 @@ const AppShell: React.FC = () => {
       }
 
       if (e.key === 'Escape') {
-        if (isJamModalOpen) {
-          setJamModalOpen(false);
-          return;
-        }
         if (isNowPlayingModalOpen) {
           setNowPlayingModalOpen(false);
           return;
@@ -131,7 +161,7 @@ const AppShell: React.FC = () => {
         if (mod || e.shiftKey) {
           nextTrack();
         } else {
-          seekTo(Math.min(durationSec, positionSec + 5));
+          seekBy(5);
         }
         return;
       }
@@ -141,7 +171,7 @@ const AppShell: React.FC = () => {
         if (mod || e.shiftKey) {
           prevTrack();
         } else {
-          seekTo(Math.max(0, positionSec - 5));
+          seekBy(-5);
         }
         return;
       }
@@ -187,18 +217,14 @@ const AppShell: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    isJamModalOpen,
     isNowPlayingModalOpen,
-    setJamModalOpen,
     setNowPlayingModalOpen,
     currentTrack.id,
-    durationSec,
-    positionSec,
     volume,
     togglePlayPause,
     nextTrack,
     prevTrack,
-    seekTo,
+    seekBy,
     setVolume,
     toggleMute,
     toggleShuffle,
@@ -222,10 +248,6 @@ const AppShell: React.FC = () => {
   // Android hardware back button handler: closes modals or pops navigation history before exiting
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (isJamModalOpen) {
-        setJamModalOpen(false);
-        return true;
-      }
       if (isNowPlayingModalOpen) {
         setNowPlayingModalOpen(false);
         return true;
@@ -242,8 +264,6 @@ const AppShell: React.FC = () => {
     });
     return () => sub.remove();
   }, [
-    isJamModalOpen,
-    setJamModalOpen,
     isNowPlayingModalOpen,
     setNowPlayingModalOpen,
     canGoBack,
@@ -253,16 +273,48 @@ const AppShell: React.FC = () => {
   ]);
 
   const fadeAnim = useRef(new Animated.Value(1)).current;
+  const slideAnim = useRef(new Animated.Value(0)).current;
+  const toastAnim = useRef(new Animated.Value(0)).current;
   const routeKey = `${route.name}-${'id' in route ? route.id : ''}`;
 
   useEffect(() => {
-    fadeAnim.setValue(0.86);
-    Animated.timing(fadeAnim, {
+    if (!settings.hardwareAcceleration) {
+      fadeAnim.setValue(1);
+      slideAnim.setValue(0);
+      return;
+    }
+    fadeAnim.setValue(0.88);
+    slideAnim.setValue(8);
+    const native = Platform.OS !== 'web';
+    Animated.parallel([
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: native,
+      }),
+      Animated.timing(slideAnim, {
+        toValue: 0,
+        duration: 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: native,
+      }),
+    ]).start();
+  }, [routeKey, fadeAnim, slideAnim, settings.hardwareAcceleration]);
+
+  useEffect(() => {
+    if (!notice) {
+      toastAnim.setValue(0);
+      return;
+    }
+    toastAnim.setValue(0);
+    Animated.spring(toastAnim, {
       toValue: 1,
-      duration: settings.hardwareAcceleration ? 150 : 0,
-      useNativeDriver: Platform.OS !== 'web' && settings.hardwareAcceleration,
+      speed: 20,
+      bounciness: 6,
+      useNativeDriver: Platform.OS !== 'web',
     }).start();
-  }, [routeKey, fadeAnim, settings.hardwareAcceleration]);
+  }, [notice, toastAnim]);
 
   const renderScreen = () => {
     switch (route.name) {
@@ -292,36 +344,87 @@ const AppShell: React.FC = () => {
   };
 
   return (
-    <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>
-      <StatusBar barStyle="light-content" />
+    <SafeAreaView style={[styles.root, { backgroundColor: colors.bgBase }]} edges={['top', 'left', 'right']}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
       <View style={styles.workspace}>
         {isDesktop && <DesktopSidebar />}
 
-        <View style={[styles.mainPanel, !isDesktop && styles.mainPanelMobile]}>
+        <View
+          style={[
+            styles.mainPanel,
+            { backgroundColor: colors.bgSurface },
+            !isDesktop && styles.mainPanelMobile,
+          ]}
+        >
           <TopBar isDesktop={isDesktop} />
-          <Animated.View style={[styles.screenWrap, { opacity: fadeAnim }]}>
-            {renderScreen()}
+          <Animated.View
+            style={[
+              styles.screenWrap,
+              { opacity: fadeAnim, transform: [{ translateY: slideAnim }] },
+            ]}
+          >
+            <Suspense
+              fallback={
+                <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                  <ActivityIndicator size="small" color={colors.accent} />
+                </View>
+              }
+            >
+              {renderScreen()}
+            </Suspense>
           </Animated.View>
         </View>
       </View>
 
       <PlaybackBar isDesktop={isDesktop} />
       {!isDesktop && <MobileTabBar />}
-      <NowPlayingModal />
-      <JamModal />
-      <ImportPlaylistModal />
-      <OnboardingModal />
-      <PlaylistPickerModal />
-      <TrackMenuModal />
-      <UpdateModal />
+      <Suspense fallback={null}>
+        <NowPlayingModal />
+        <ImportPlaylistModal />
+        <OnboardingModal />
+        <PlaylistPickerModal />
+        <TrackMenuModal />
+        <UpdateModal />
+      </Suspense>
 
       {notice && (
-        <View style={[styles.toast, isDesktop && styles.toastDesktop]} pointerEvents="none">
-          <Text style={styles.toastText}>{notice}</Text>
-        </View>
+        <Animated.View
+          style={[
+            styles.toast,
+            {
+              backgroundColor: isDark ? '#282828' : '#18181B',
+              opacity: toastAnim,
+              transform: [
+                {
+                  translateY: toastAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [12, 0],
+                  }),
+                },
+              ],
+            },
+            isDesktop && styles.toastDesktop,
+          ]}
+          pointerEvents="none"
+        >
+          <Text style={[styles.toastText, { color: '#FFFFFF' }]}>{notice}</Text>
+        </Animated.View>
+      )}
+
+      {showStartup && settings.hardwareAcceleration && (
+        <StartupSplashAnimation onFinish={() => setShowStartup(false)} />
       )}
     </SafeAreaView>
+  );
+};
+
+const ThemedAppShell: React.FC = () => {
+  const { settings } = usePlayer();
+  return (
+    <ThemeProvider themeMode={settings.themeMode || 'system'}>
+      <AppShell />
+    </ThemeProvider>
   );
 };
 
@@ -329,7 +432,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <PlayerProvider>
-        <AppShell />
+        <ThemedAppShell />
       </PlayerProvider>
     </SafeAreaProvider>
   );

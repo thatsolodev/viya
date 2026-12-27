@@ -117,14 +117,46 @@ export interface JamSession {
 
 export type AudioQualityOption = 'low' | 'normal' | 'medium' | 'high' | 'lossless';
 export type AudioFormatOption = 'auto' | 'opus' | 'aac';
+export type ThemeModeOption = 'system' | 'amoled' | 'light';
+export type SpatialAudioPreset = 'music' | 'cinema' | 'concert' | 'vocal';
+
+export interface SpatialAudioSettings {
+  enabled: boolean;
+  abBypass: boolean;
+  preset: SpatialAudioPreset;
+  width: number;    // 0..1
+  height: number;   // 0..1
+  roomSize: number; // 0..1
+  bass: number;     // 0..1
+}
+
+export type EqualizerPreset =
+  | 'flat'
+  | 'bass-boost'
+  | 'treble-boost'
+  | 'vocal'
+  | 'rock'
+  | 'pop'
+  | 'electronic'
+  | 'custom';
+
+export interface EqualizerSettings {
+  enabled: boolean;
+  preset: EqualizerPreset;
+  preampDb: number; // -12..+12
+  bandsDb: [number, number, number, number, number]; // 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz (-12..+12)
+}
 
 export interface AppSettings {
   audioQuality: AudioQualityOption;
   audioFormat: AudioFormatOption;
+  themeMode: ThemeModeOption;
   crossfadeSeconds: number;
   gaplessPlayback: boolean;
   normalizeVolume: boolean;
   showExplicit: boolean;
   compactLibrary: boolean;
   hardwareAcceleration: boolean;
+  spatialAudio: SpatialAudioSettings;
+  equalizer: EqualizerSettings;
 }

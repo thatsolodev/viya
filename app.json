@@ -2,10 +2,10 @@
   "expo": {
     "name": "Viya",
     "slug": "viyaapp",
-    "version": "1.0.1",
+    "version": "1.0.6",
     "orientation": "default",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "backgroundColor": "#000000",
     "splash": {
       "image": "./assets/splash-icon.png",
@@ -23,7 +23,7 @@
     "android": {
       "package": "com.viya.music",
       "adaptiveIcon": {
-        "backgroundColor": "#B2E672",
+        "backgroundColor": "#000000",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"

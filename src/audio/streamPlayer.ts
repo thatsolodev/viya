@@ -6,6 +6,8 @@ import {
   type AudioMetadata,
   type AudioPlaylist,
 } from 'expo-audio';
+import { spatialAudioEngine } from './spatialAudioEngine';
+import { attachNativeAudioSession } from '../../modules/viya-potoken';
 
 export interface StreamPlayerCallbacks {
   onTimeUpdate: (positionSec: number) => void;
@@ -15,6 +17,7 @@ export interface StreamPlayerCallbacks {
   onPrevious?: () => void;
   onError: (errorMessage?: string) => void;
   onPlayingChange?: (playing: boolean) => void;
+  onBufferingChange?: (buffering: boolean) => void;
 }
 
 const IOS_YT_USER_AGENT =
@@ -33,6 +36,8 @@ class StreamAudioPlayer {
   private handledTrackEnd = false;
   private notifiedDurationForCurrent = false;
   private lastNativePlaying: boolean | null = null;
+  private lastBuffering = false;
+  private sessionAttachedForPlaylist = false;
   private lastTrackTime = 0;
   private lastTrackDuration = 0;
   private lastMetadata: AudioMetadata | undefined = undefined;
@@ -44,6 +49,12 @@ class StreamAudioPlayer {
 
   public setCallbacks(cb: StreamPlayerCallbacks) {
     this.callbacks = cb;
+  }
+
+  private setBuffering(next: boolean) {
+    if (this.lastBuffering === next) return;
+    this.lastBuffering = next;
+    this.callbacks?.onBufferingChange?.(next);
   }
 
   /**
@@ -111,6 +122,8 @@ class StreamAudioPlayer {
       updateInterval: 250,
       loop: 'none',
     });
+    this.sessionAttachedForPlaylist = false;
+    void attachNativeAudioSession(playlist);
     playlist.volume = this.targetVolume;
     playlist.addListener('trackChanged', ({ currentIndex }) => {
       if (this.nativePlaylist !== playlist) return;
@@ -133,10 +146,17 @@ class StreamAudioPlayer {
       if (statusErr) {
         this.pendingNativePlay = false;
         this.trackArmed = false;
+        this.setBuffering(false);
         this.callbacks?.onError(statusErr);
         return;
       }
-      if (Number.isFinite(status.currentTime)) {
+      const buffering = !status.isLoaded || Boolean(status.isBuffering);
+      this.setBuffering(buffering);
+      if (status.isLoaded && status.playing && !this.sessionAttachedForPlaylist) {
+        this.sessionAttachedForPlaylist = true;
+        void attachNativeAudioSession(playlist);
+      }
+      if (!buffering && Number.isFinite(status.currentTime)) {
         this.lastTrackTime = status.currentTime;
         this.callbacks?.onTimeUpdate(status.currentTime);
       }
@@ -161,6 +181,7 @@ class StreamAudioPlayer {
         this.trackArmed = false;
         this.pendingNativePlay = false;
         this.lastNativePlaying = false;
+        this.setBuffering(false);
         this.callbacks?.onEnded();
         return;
       }
@@ -228,10 +249,34 @@ class StreamAudioPlayer {
         }
       });
       el.addEventListener('timeupdate', () => {
-        if (this.audio && this.pendingResumeSec <= 0 && Number.isFinite(this.audio.currentTime)) {
+        if (
+          this.audio &&
+          this.pendingResumeSec <= 0 &&
+          !this.lastBuffering &&
+          Number.isFinite(this.audio.currentTime)
+        ) {
           this.lastTrackTime = this.audio.currentTime;
           this.callbacks?.onTimeUpdate(Math.floor(this.audio.currentTime));
         }
+      });
+      el.addEventListener('waiting', () => {
+        if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI) {
+          this.setBuffering(true);
+        }
+      });
+      el.addEventListener('stalled', () => {
+        if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI && !this.audio?.paused) {
+          this.setBuffering(true);
+        }
+      });
+      el.addEventListener('playing', () => {
+        this.setBuffering(false);
+      });
+      el.addEventListener('canplay', () => {
+        this.setBuffering(false);
+      });
+      el.addEventListener('pause', () => {
+        this.setBuffering(false);
       });
       el.addEventListener('durationchange', () => {
         if (this.audio && Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
@@ -240,16 +285,19 @@ class StreamAudioPlayer {
         }
       });
       el.addEventListener('ended', () => {
+        this.setBuffering(false);
         if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI && !this.handledTrackEnd) {
           this.handledTrackEnd = true;
           this.callbacks?.onEnded();
         }
       });
       el.addEventListener('error', () => {
+        this.setBuffering(false);
         if (this.currentUrl && this.currentUrl !== SILENT_WAV_DATA_URI) {
           this.callbacks?.onError();
         }
       });
+      spatialAudioEngine.attachAudioElement(el);
       this.audio = el;
     }
     return this.audio;
@@ -267,6 +315,7 @@ class StreamAudioPlayer {
 
     if (Platform.OS !== 'web') {
       const nonce = ++this.nativeLoadNonce;
+      this.setBuffering(true);
       void this.ensureNativeAudioReady().then(() => {
         if (this.nativeLoadNonce !== nonce) return;
         let playlist = this.nativePlaylist;
@@ -340,6 +389,7 @@ class StreamAudioPlayer {
       this.currentUrl = url;
       this.lastTrackTime = 0;
       this.lastTrackDuration = 0;
+      this.setBuffering(true);
       el.src = url;
       el.load();
     } else if (startSeconds >= 0) {
@@ -347,6 +397,7 @@ class StreamAudioPlayer {
       el.currentTime = startSeconds;
     }
     el.volume = this.targetVolume;
+    spatialAudioEngine.resumeContextIfNeeded();
     el.play().catch(() => {});
     return true;
   }
@@ -408,10 +459,12 @@ class StreamAudioPlayer {
     }
     if (!this.audio || !this.currentUrl) return;
     this.handledTrackEnd = false;
+    spatialAudioEngine.resumeContextIfNeeded();
     this.audio.play().catch(() => {});
   }
 
   public pause() {
+    this.setBuffering(false);
     if (Platform.OS !== 'web') {
       this.nativeLoadNonce += 1;
       this.pendingNativePlay = false;
@@ -489,6 +542,7 @@ class StreamAudioPlayer {
     this.pendingNativePlay = false;
     this.lastTrackTime = 0;
     this.lastTrackDuration = 0;
+    this.setBuffering(false);
     if (Platform.OS !== 'web') {
       this.nativeLoadNonce += 1;
       if (this.nativePlaylist) {

@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo,  useState } from 'react';
 import { Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { usePlayer } from '../context/PlayerContext';
 import { formatWrappedShareText } from '../services/wrappedService';
-import { COLORS, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
 
@@ -12,6 +13,8 @@ interface RecentsScreenProps {
 }
 
 export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const { recentlyPlayedTracks, playTrack, clearRecentlyPlayed, navigate, wrappedStats, notify } = usePlayer();
   const [showWrapped, setShowWrapped] = useState(false);
 
@@ -254,7 +257,7 @@ export const RecentsScreen: React.FC<RecentsScreenProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     flex: 1,
   },

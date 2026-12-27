@@ -46,3 +46,4 @@ dist-pc/
 # Gradle generated files
 .gradle/
 **/.gradle/
+modules/*/android/build/

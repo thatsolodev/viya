@@ -10,6 +10,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -28,6 +31,7 @@ class ViyaPoTokenModule : Module() {
     private var connection: ServiceConn? = null
     private var requestId = 0
     private var pending: CompletableDeferred<Bundle>? = null
+    private var speechRecognizer: SpeechRecognizer? = null
 
     private val replyMessenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -40,6 +44,17 @@ class ViyaPoTokenModule : Module() {
 
     override fun definition() = ModuleDefinition {
         Name("ViyaPoToken")
+
+        Events("onVoicePartial", "onVoiceResult", "onVoiceError")
+
+        View(ViyaCursiveView::class) {
+            Prop("strokeColor") { view: ViyaCursiveView, hex: String ->
+                view.setStrokeColorHex(hex)
+            }
+            Prop("accentColor") { view: ViyaCursiveView, hex: String ->
+                view.setAccentColorHex(hex)
+            }
+        }
 
         AsyncFunction("mintPoToken") Coroutine { videoId: String, visitorData: String ->
             val context = appContext.reactContext ?: return@Coroutine null
@@ -111,7 +126,136 @@ class ViyaPoTokenModule : Module() {
             }
         }
 
+        AsyncFunction("configureSpatialAudio") {
+            enabled: Boolean,
+            abBypass: Boolean,
+            preset: String,
+            width: Double,
+            height: Double,
+            roomSize: Double,
+            bass: Double,
+            ->
+            val context = appContext.reactContext ?: return@AsyncFunction false
+            SpatialAudioManager.configure(
+                context = context,
+                enabled = enabled,
+                abBypass = abBypass,
+                preset = preset,
+                width = width.toFloat(),
+                height = height.toFloat(),
+                roomSize = roomSize.toFloat(),
+                bass = bass.toFloat()
+            )
+            true
+        }
+
+        AsyncFunction("getSpatialAudioStatus") {
+            val context = appContext.reactContext ?: return@AsyncFunction null
+            SpatialAudioManager.getStatus(context)
+        }
+
+        AsyncFunction("configureEqualizer") {
+            enabled: Boolean,
+            preampDb: Double,
+            bandsDb: List<Double>,
+            ->
+            SpatialAudioManager.configureEqualizer(
+                enabled = enabled,
+                preampDb = preampDb.toFloat(),
+                bandsDb = bandsDb
+            )
+            true
+        }
+
+        AsyncFunction("attachAudioSession") Coroutine { playerRef: Any ->
+            val context = appContext.reactContext ?: return@Coroutine 0
+            withContext(Dispatchers.Main) {
+                try {
+                    val target = (playerRef as? expo.modules.kotlin.sharedobjects.SharedRef<*>)?.ref
+                        ?: playerRef
+                    val method = target.javaClass.getMethod("getAudioSessionId")
+                    val sessionId = (method.invoke(target) as? Int) ?: 0
+                    if (sessionId > 0) {
+                        SpatialAudioManager.attachSession(context, sessionId)
+                    }
+                    sessionId
+                } catch (_: Throwable) {
+                    0
+                }
+            }
+        }
+
+        AsyncFunction("startVoiceSearch") {
+            val context = appContext.reactContext ?: return@AsyncFunction false
+            Handler(Looper.getMainLooper()).post {
+                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                    sendEvent("onVoiceError", mapOf("message" to "Voice recognition unavailable on this device"))
+                    return@post
+                }
+                try {
+                    speechRecognizer?.destroy()
+                } catch (_: Throwable) {}
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                speechRecognizer = recognizer
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        val msg = when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that. Tap mic and try again."
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard. Try again."
+                            SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error."
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                                "Network error during voice search."
+                            else -> "Voice recognition failed ($error)."
+                        }
+                        sendEvent("onVoiceError", mapOf("message" to msg))
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val raw = list?.firstOrNull().orEmpty()
+                        val text = raw.replace(Regex("[.,!?;:।]+"), " ").replace(Regex("\\s+"), " ").trim()
+                        if (text.isNotEmpty()) {
+                            sendEvent("onVoicePartial", mapOf("text" to text))
+                        }
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val raw = list?.firstOrNull().orEmpty()
+                        val text = raw.replace(Regex("[.,!?;:।]+"), " ").replace(Regex("\\s+"), " ").trim()
+                        if (text.isNotEmpty()) {
+                            sendEvent("onVoiceResult", mapOf("text" to text))
+                        } else {
+                            sendEvent("onVoiceError", mapOf("message" to "Didn't catch that. Try again."))
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                }
+                recognizer.startListening(intent)
+            }
+            true
+        }
+
+        AsyncFunction("stopVoiceSearch") {
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    speechRecognizer?.stopListening()
+                } catch (_: Throwable) {}
+            }
+            true
+        }
+
         OnDestroy {
+            try { speechRecognizer?.destroy() } catch (_: Throwable) {}
+            speechRecognizer = null
             disconnect()
         }
     }

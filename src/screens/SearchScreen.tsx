@@ -1,11 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useMemo,  useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { SEARCH_GENRES } from '../data/catalog';
 import { usePlayer } from '../context/PlayerContext';
 import { SpotifySearchResults, searchSpotify } from '../services/spotifyService';
 import { AiMusicResponse, askMusicAssistant } from '../services/aiAssistantService';
-import { COLORS, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { readPersisted, writePersisted } from '../utils/storage';
+import { ThemePalette, ICON_SIZES, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
 import { RecognizeSongModal } from '../components/RecognizeSongModal';
@@ -16,10 +19,17 @@ interface SearchScreenProps {
 }
 
 const SUGGESTED_QUERIES = ['Blinding Lights', 'Tame Impala', 'Daft Punk', 'Lofi Beats', 'Coldplay'];
+const RECENT_SEARCHES_KEY = 'viya_recent_searches_v1';
 
 export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const [query, setQuery] = useState('');
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [focused, setFocused] = useState(false);
+  const [searchPageOpen, setSearchPageOpen] = useState(false);
+  const insets = useSafeAreaInsets();
+  const modalInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [gridWidth, setGridWidth] = useState(0);
   const [searching, setSearching] = useState(false);
   const [remoteResults, setRemoteResults] = useState<SpotifySearchResults | null>(null);
@@ -78,6 +88,41 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
   useEffect(() => {
     catalogRef.current = { catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists };
   }, [catalogTracks, catalogArtists, catalogAlbums, catalogPlaylists]);
+
+  useEffect(() => {
+    let active = true;
+    void readPersisted<string[]>(RECENT_SEARCHES_KEY).then((saved) => {
+      if (active && Array.isArray(saved)) {
+        setRecentSearches(saved.filter((item) => typeof item === 'string' && item.trim()).slice(0, 10));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const saveRecentSearch = (term: string) => {
+    const clean = term.trim();
+    if (!clean) return;
+    setRecentSearches((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 10);
+      void writePersisted(RECENT_SEARCHES_KEY, next);
+      return next;
+    });
+  };
+
+  const removeRecentSearch = (term: string) => {
+    setRecentSearches((prev) => {
+      const next = prev.filter((item) => item !== term);
+      void writePersisted(RECENT_SEARCHES_KEY, next);
+      return next;
+    });
+  };
+
+  const clearRecentSearches = () => {
+    setRecentSearches([]);
+    void writePersisted(RECENT_SEARCHES_KEY, []);
+  };
 
   useEffect(() => {
     if (!trimmed) {
@@ -139,6 +184,183 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
         results.playlists.length > 0)
   );
 
+  const renderMultiTypeResults = (fromModal: boolean) => {
+    if (Boolean(trimmed) && !searching && !hasResults) {
+      return (
+        <View style={styles.emptyState}>
+          <Ionicons name="search-outline" size={40} color={COLORS.textMuted} />
+          <Text style={styles.emptyTitle}>No results found for &ldquo;{query}&rdquo;</Text>
+          <Text style={styles.emptySubtitle}>
+            Check your spelling or try searching for another song, artist, album, or playlist.
+          </Text>
+        </View>
+      );
+    }
+    if (!trimmed || !hasResults || !results) return null;
+    const navAndMaybeClose = (target: Parameters<typeof navigate>[0]) => {
+      saveRecentSearch(trimmed);
+      if (fromModal) setSearchPageOpen(false);
+      navigate(target);
+    };
+    return (
+      <View style={[styles.resultsWrap, fromModal && { paddingBottom: 48 }]}>
+        <View style={[styles.topSplit, !isDesktop && styles.topSplitMobile]}>
+          {results.artists[0] ? (
+            <View style={styles.topResultCol}>
+              <Text style={styles.sectionTitle}>Top result</Text>
+              <Pressable
+                onPress={() => navAndMaybeClose({ name: 'artist', id: results.artists[0].id })}
+                style={styles.topResultCard}
+              >
+                <Artwork
+                  uri={results.artists[0].imageUrl}
+                  size={88}
+                  rounded="full"
+                  fallbackColor={results.artists[0].accentColor}
+                />
+                <Text numberOfLines={1} style={styles.topResultTitle}>
+                  {results.artists[0].name}
+                </Text>
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>Artist</Text>
+                </View>
+              </Pressable>
+            </View>
+          ) : results.tracks[0] ? (
+            <View style={styles.topResultCol}>
+              <Text style={styles.sectionTitle}>Top result</Text>
+              <Pressable
+                onPress={() => {
+                  saveRecentSearch(trimmed);
+                  playTrack(results.tracks[0], results.tracks);
+                }}
+                style={styles.topResultCard}
+              >
+                <Artwork
+                  uri={results.tracks[0].artworkUrl}
+                  size={88}
+                  rounded="sm"
+                  fallbackColor={results.tracks[0].accentColor}
+                />
+                <Text numberOfLines={1} style={styles.topResultTitle}>
+                  {results.tracks[0].title}
+                </Text>
+                <Text numberOfLines={1} style={styles.topResultSub}>
+                  Song • {results.tracks[0].artistName}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {results.tracks.length > 0 && (
+            <View style={styles.songsCol}>
+              <Text style={styles.sectionTitle}>Songs</Text>
+              <View style={styles.songsList}>
+                {results.tracks.slice(0, 5).map((track, idx) => (
+                  <TrackRow
+                    key={track.id}
+                    track={track}
+                    index={idx}
+                    showIndex={false}
+                    showAlbum={false}
+                    compact
+                    onPlay={() => {
+                      saveRecentSearch(trimmed);
+                      playTrack(track, results.tracks);
+                    }}
+                  />
+                ))}
+              </View>
+            </View>
+          )}
+        </View>
+
+        {results.albums.length > 0 && (
+          <>
+            <Text style={styles.sectionTitle}>Albums</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalRow}
+            >
+              {results.albums.map((album) => (
+                <MediaCard
+                  key={album.id}
+                  title={album.title}
+                  subtitle={`${album.releaseYear} • ${album.artistName}`}
+                  imageUrl={album.artworkUrl}
+                  accentColor={album.accentColor}
+                  width={cardWidth}
+                  isPlaying={isPlaying && currentTrack.albumId === album.id}
+                  onPress={() => navAndMaybeClose({ name: 'album', id: album.id })}
+                  onPlayPress={() =>
+                    album.trackIds.length > 0
+                      ? playCollection(album.trackIds, 0)
+                      : navAndMaybeClose({ name: 'album', id: album.id })
+                  }
+                />
+              ))}
+            </ScrollView>
+          </>
+        )}
+
+        {results.artists.length > 0 && (
+          <>
+            <Text style={styles.sectionTitle}>Artists</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalRow}
+            >
+              {results.artists.map((artist) => (
+                <MediaCard
+                  key={artist.id}
+                  title={artist.name}
+                  subtitle="Artist"
+                  imageUrl={artist.imageUrl}
+                  accentColor={artist.accentColor}
+                  isArtist
+                  width={cardWidth}
+                  isPlaying={isPlaying && currentTrack.artistId === artist.id}
+                  onPress={() => navAndMaybeClose({ name: 'artist', id: artist.id })}
+                />
+              ))}
+            </ScrollView>
+          </>
+        )}
+
+        {results.playlists.length > 0 && (
+          <>
+            <Text style={styles.sectionTitle}>Playlists</Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.horizontalRow}
+            >
+              {results.playlists.map((pl) => (
+                <MediaCard
+                  key={pl.id}
+                  title={pl.title}
+                  subtitle={pl.description}
+                  imageUrl={pl.artworkUrl}
+                  accentColor={pl.accentColor}
+                  width={cardWidth}
+                  isPlaying={isPlaying && pl.trackIds.includes(currentTrack.id)}
+                  onPress={() => navAndMaybeClose({ name: 'playlist', id: pl.id })}
+                  onPlayPress={() =>
+                    pl.trackIds.length > 0
+                      ? playCollection(pl.trackIds, 0)
+                      : navAndMaybeClose({ name: 'playlist', id: pl.id })
+                  }
+                />
+              ))}
+            </ScrollView>
+          </>
+        )}
+      </View>
+    );
+  };
+
   return (
     <ScrollView
       style={styles.container}
@@ -147,41 +369,157 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
     >
       <Text style={styles.pageTitle}>Search</Text>
 
-      {/* Search Bar */}
-      <View style={[styles.searchBar, focused && styles.searchBarFocused]}>
+      {/* Search Bar Trigger (opens dedicated Search & Recent Searches page) */}
+      <Pressable
+        onPress={() => {
+          setSearchPageOpen(true);
+          setTimeout(() => modalInputRef.current?.focus(), 80);
+        }}
+        style={[styles.searchBar, focused && styles.searchBarFocused]}
+        accessibilityRole="search"
+        accessibilityLabel="Open search"
+      >
         <Ionicons name="search" size={ICON_SIZES.md} color={COLORS.textSecondary} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          placeholder="What do you want to listen to?"
-          placeholderTextColor={COLORS.textSecondary}
-          style={[
-            styles.input,
-            Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null,
-          ]}
-        />
-        {Boolean(trimmed) && searching && <ActivityIndicator size="small" color={COLORS.accent} />}
+        <Text numberOfLines={1} style={[styles.input, { color: query ? COLORS.textPrimary : COLORS.textSecondary }]}>
+          {query || 'What do you want to listen to?'}
+        </Text>
         {query.length > 0 && (
-          <Pressable onPress={() => setQuery('')} accessibilityLabel="Clear search">
+          <Pressable
+            onPress={(e) => {
+              e.stopPropagation();
+              setQuery('');
+            }}
+            accessibilityLabel="Clear search"
+          >
             <Ionicons name="close-circle" size={ICON_SIZES.md} color={COLORS.textSecondary} />
           </Pressable>
         )}
         <Pressable
-          onPress={() => setRecognizeOpen(true)}
+          onPress={(e) => {
+            e.stopPropagation();
+            setRecognizeOpen(true);
+          }}
           accessibilityLabel="Recognize song with microphone"
           style={{ paddingLeft: SPACING.xs }}
         >
           <Ionicons name="mic-outline" size={ICON_SIZES.md} color={COLORS.accent} />
         </Pressable>
-      </View>
+      </Pressable>
 
-      <RecognizeSongModal visible={recognizeOpen} onClose={() => setRecognizeOpen(false)} />
+      <Modal
+        visible={searchPageOpen}
+        animationType="fade"
+        transparent={false}
+        onRequestClose={() => setSearchPageOpen(false)}
+      >
+        <View
+          style={[
+            styles.container,
+            {
+              backgroundColor: COLORS.bgBase,
+              paddingTop: Math.max(insets.top + 8, SPACING.md),
+              paddingHorizontal: isDesktop ? SPACING.xl : SPACING.md,
+            },
+          ]}
+        >
+          <View style={[styles.searchBar, styles.searchBarFocused]}>
+            <Pressable
+              onPress={() => setSearchPageOpen(false)}
+              style={{ paddingRight: 4, minWidth: 36, minHeight: 36, justifyContent: 'center' }}
+              accessibilityLabel="Close search"
+            >
+              <Ionicons name="arrow-back" size={22} color={COLORS.textPrimary} />
+            </Pressable>
+            <TextInput
+              ref={modalInputRef}
+              value={query}
+              onChangeText={setQuery}
+              onSubmitEditing={() => saveRecentSearch(query)}
+              autoFocus
+              placeholder="What do you want to listen to?"
+              placeholderTextColor={COLORS.textSecondary}
+              style={[
+                styles.input,
+                Platform.OS === 'web' ? ({ outlineStyle: 'none' } as object) : null,
+              ]}
+            />
+            {Boolean(trimmed) && searching && <ActivityIndicator size="small" color={COLORS.accent} />}
+            {query.length > 0 && (
+              <Pressable onPress={() => setQuery('')} accessibilityLabel="Clear search">
+                <Ionicons name="close-circle" size={ICON_SIZES.md} color={COLORS.textSecondary} />
+              </Pressable>
+            )}
+            <Pressable
+              onPress={() => {
+                setSearchPageOpen(false);
+                setRecognizeOpen(true);
+              }}
+              accessibilityLabel="Voice search"
+              style={{ paddingLeft: SPACING.xs }}
+            >
+              <Ionicons name="mic-outline" size={ICON_SIZES.md} color={COLORS.accent} />
+            </Pressable>
+          </View>
+
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+            {!trimmed && recentSearches.length > 0 && (
+              <View style={styles.recentSection}>
+                <View style={styles.recentHeader}>
+                  <Text style={styles.recentHeading}>Recent searches</Text>
+                  <Pressable onPress={clearRecentSearches} style={styles.clearRecentBtn}>
+                    <Text style={styles.clearRecentText}>Clear all</Text>
+                  </Pressable>
+                </View>
+                <View style={styles.recentList}>
+                  {recentSearches.map((term) => (
+                    <View key={`modal-${term}`} style={styles.recentRow}>
+                      <Pressable
+                        onPress={() => {
+                          setQuery(term);
+                          saveRecentSearch(term);
+                        }}
+                        style={styles.recentTermBtn}
+                      >
+                        <Ionicons name="time-outline" size={18} color={COLORS.textSecondary} />
+                        <Text numberOfLines={1} style={styles.recentTermText}>
+                          {term}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => removeRecentSearch(term)}
+                        style={styles.recentRemoveBtn}
+                        accessibilityLabel={`Remove ${term} from recent searches`}
+                      >
+                        <Ionicons name="close" size={17} color={COLORS.textSecondary} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            )}
+            {!trimmed && recentSearches.length === 0 && (
+              <Text style={{ color: COLORS.textSecondary, paddingVertical: 24, textAlign: 'center' }}>
+                Search for songs, artists, albums, or playlists
+              </Text>
+            )}
+            {renderMultiTypeResults(true)}
+          </ScrollView>
+        </View>
+      </Modal>
+
+      <RecognizeSongModal
+        visible={recognizeOpen}
+        onClose={() => setRecognizeOpen(false)}
+        onVoiceQuery={(spoken) => {
+          setQuery(spoken);
+          saveRecentSearch(spoken);
+        }}
+      />
 
       {/* Browse All when search is empty */}
       {!trimmed && (
         <>
+          
           <View style={styles.suggestionRow}>
             {SUGGESTED_QUERIES.map((tag) => (
               <Pressable
@@ -506,7 +844,58 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({ isDesktop }) => {
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
+  recentSection: {
+    marginBottom: SPACING.lg,
+    gap: SPACING.xs,
+  },
+  recentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  recentHeading: {
+    ...TYPOGRAPHY.h3,
+    color: COLORS.textPrimary,
+  },
+  clearRecentBtn: {
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xs,
+  },
+  clearRecentText: {
+    ...TYPOGRAPHY.caption,
+    color: COLORS.textSecondary,
+    fontWeight: '700',
+  },
+  recentList: {
+    gap: 2,
+  },
+  recentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 46,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.borderSubtle,
+  },
+  recentTermBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    paddingVertical: 10,
+  },
+  recentTermText: {
+    ...TYPOGRAPHY.body,
+    color: COLORS.textPrimary,
+    flex: 1,
+  },
+  recentRemoveBtn: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   container: {
     flex: 1,
   },

@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule, requireNativeViewManager } from 'expo-modules-core';
 
 export interface MintedPoToken {
   playerRequestToken: string;
@@ -38,6 +38,27 @@ interface ViyaPoTokenNativeModule {
     headers: Record<string, string>
   ): Promise<string | null>;
   clearAudioCache(): Promise<boolean>;
+  configureSpatialAudio(
+    enabled: boolean,
+    abBypass: boolean,
+    preset: string,
+    width: number,
+    height: number,
+    roomSize: number,
+    bass: number
+  ): Promise<boolean>;
+  getSpatialAudioStatus(): Promise<{
+    isHeadphones: boolean;
+    bypassedForSpeaker: boolean;
+    enabled: boolean;
+    abBypass: boolean;
+    preset: string;
+  } | null>;
+  configureEqualizer(enabled: boolean, preampDb: number, bandsDb: number[]): Promise<boolean>;
+  attachAudioSession(player: unknown): Promise<number>;
+  startVoiceSearch(): Promise<boolean>;
+  stopVoiceSearch(): Promise<boolean>;
+  addListener?(eventName: string, listener: (payload: { text?: string; message?: string }) => void): { remove: () => void };
 }
 
 const nativeModule =
@@ -134,4 +155,107 @@ export async function registerSabrProxy(params: {
   } catch {
     return null;
   }
+}
+
+export async function configureNativeSpatialAudio(params: {
+  enabled: boolean;
+  abBypass: boolean;
+  preset: string;
+  width: number;
+  height: number;
+  roomSize: number;
+  bass: number;
+}): Promise<boolean> {
+  if (!nativeModule?.configureSpatialAudio) return false;
+  try {
+    return await nativeModule.configureSpatialAudio(
+      params.enabled,
+      params.abBypass,
+      params.preset,
+      params.width,
+      params.height,
+      params.roomSize,
+      params.bass
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function getNativeSpatialAudioStatus() {
+  if (!nativeModule?.getSpatialAudioStatus) return null;
+  try {
+    return await nativeModule.getSpatialAudioStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function configureNativeEqualizer(params: {
+  enabled: boolean;
+  preampDb: number;
+  bandsDb: number[];
+}): Promise<boolean> {
+  if (!nativeModule?.configureEqualizer) return false;
+  try {
+    return await nativeModule.configureEqualizer(
+      params.enabled,
+      params.preampDb,
+      params.bandsDb
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function attachNativeAudioSession(player: unknown): Promise<number> {
+  if (!nativeModule?.attachAudioSession || !player) return 0;
+  try {
+    return await nativeModule.attachAudioSession(player);
+  } catch {
+    return 0;
+  }
+}
+
+export const ViyaCursiveNativeView =
+  Platform.OS === 'android'
+    ? (() => {
+        try {
+          return requireNativeViewManager<{
+            strokeColor: string;
+            accentColor: string;
+            style?: object;
+          }>('ViyaPoToken', 'ViyaCursiveView');
+        } catch {
+          return null;
+        }
+      })()
+    : null;
+
+export async function startNativeVoiceSearch(): Promise<boolean> {
+  if (!nativeModule?.startVoiceSearch) return false;
+  try {
+    return await nativeModule.startVoiceSearch();
+  } catch {
+    return false;
+  }
+}
+
+export async function stopNativeVoiceSearch(): Promise<boolean> {
+  if (!nativeModule?.stopVoiceSearch) return false;
+  try {
+    return await nativeModule.stopVoiceSearch();
+  } catch {
+    return false;
+  }
+}
+
+export function addNativeVoiceListener(
+  eventName: 'onVoicePartial' | 'onVoiceResult' | 'onVoiceError',
+  cb: (payload: { text?: string; message?: string }) => void
+): { remove: () => void } {
+  if (!nativeModule?.addListener) {
+    return { remove: () => {} };
+  }
+  return nativeModule.addListener(eventName, cb);
 }

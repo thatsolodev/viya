@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo,  useState } from 'react';
 import { Image, StyleSheet, View, ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, RADII } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, RADII } from '../theme/tokens';
 
 interface ArtworkProps {
   uri?: string;
@@ -16,10 +17,13 @@ export const Artwork: React.FC<ArtworkProps> = ({
   uri,
   size,
   rounded = 'sm',
-  fallbackColor = COLORS.bgHover,
+  fallbackColor,
   isLikedSongs = false,
   style,
 }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
+  const resolvedFallbackColor = fallbackColor ?? COLORS.bgHover;
   const [failed, setFailed] = useState(false);
 
   const borderRadius =
@@ -51,7 +55,7 @@ export const Artwork: React.FC<ArtworkProps> = ({
           width: size,
           height: size,
           borderRadius,
-          backgroundColor: fallbackColor,
+          backgroundColor: resolvedFallbackColor,
         },
         style,
       ]}
@@ -70,7 +74,7 @@ export const Artwork: React.FC<ArtworkProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   container: {
     overflow: 'hidden',
     alignItems: 'center',

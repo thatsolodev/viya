@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useMemo,  useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, LAYOUT, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { Artwork } from './Artwork';
 
 interface MediaCardProps {
@@ -29,6 +30,8 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   onPress,
   onPlayPress,
 }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const [hovered, setHovered] = useState(false);
   const artSize = width - SPACING.sm * 2;
   const showPlay = Boolean(onPlayPress) && (hovered || isPlaying);
@@ -94,7 +97,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   card: {
     padding: SPACING.sm,
     borderRadius: RADII.md,
@@ -110,14 +113,9 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: COLORS.accent,
+    backgroundColor: COLORS.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.45,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
   },
   title: {
     ...TYPOGRAPHY.body,

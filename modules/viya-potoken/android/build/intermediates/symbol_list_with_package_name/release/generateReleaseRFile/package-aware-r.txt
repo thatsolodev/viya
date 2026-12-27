@@ -1,2 +1,0 @@
-expo.modules.viyapotoken
-xml viya_network_security_config

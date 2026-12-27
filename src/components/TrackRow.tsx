@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo,  useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Track } from '../types/music';
-import { COLORS, ICON_SIZES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
+import { useTheme } from '../context/ThemeContext';
+import { ThemePalette, ICON_SIZES, RADII, SPACING, TYPOGRAPHY } from '../theme/tokens';
 import { formatDuration } from '../utils/format';
 import { usePlayer } from '../context/PlayerContext';
 import { Artwork } from './Artwork';
@@ -30,6 +31,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   compact = false,
   onPlay,
 }) => {
+  const { colors: COLORS } = useTheme();
+  const styles = useMemo(() => createStyles(COLORS), [COLORS]);
   const [hovered, setHovered] = useState(false);
   const {
     currentTrack,
@@ -217,7 +220,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const createStyles = (COLORS: ThemePalette) => StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',

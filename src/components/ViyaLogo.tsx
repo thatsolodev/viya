@@ -6,12 +6,25 @@ interface ViyaLogoProps {
 }
 
 /**
- * Brand mark matching Meld's Viya SVG logo:
- * 36x36 rounded square (#B4E874) with three #131811 equalizer bars.
+ * Viya V-wave equalizer brand mark matching the app icon:
+ * 8 rounded vertical bars in emerald-mint on pure black.
  */
 export const ViyaLogo: React.FC<ViyaLogoProps> = ({ size = 32 }) => {
-  const scale = size / 36;
-  const radius = 10 * scale;
+  const s = size / 36;
+  const radius = 9 * s;
+  const barW = 2.2 * s;
+
+  // Symmetric 8-bar V-wave: (topY, height, color)
+  const bars: Array<{ x: number; y: number; h: number; color: string }> = [
+    { x: 5.5, y: 13.5, h: 7.0, color: '#2EE878' },
+    { x: 9.0, y: 10.5, h: 12.5, color: '#45F16D' },
+    { x: 12.5, y: 13.0, h: 12.5, color: '#1EE07E' },
+    { x: 15.8, y: 15.5, h: 12.5, color: '#0FD985' },
+    { x: 19.0, y: 15.5, h: 12.5, color: '#0FD985' },
+    { x: 22.3, y: 13.0, h: 12.5, color: '#1EE07E' },
+    { x: 25.8, y: 10.5, h: 12.5, color: '#45F16D' },
+    { x: 29.3, y: 13.5, h: 7.0, color: '#2EE878' },
+  ];
 
   return (
     <View
@@ -25,54 +38,35 @@ export const ViyaLogo: React.FC<ViyaLogoProps> = ({ size = 32 }) => {
       ]}
       accessibilityLabel="Viya logo"
     >
-      <View
-        style={[
-          styles.bar,
-          {
-            left: 9.5 * scale,
-            top: 13.5 * scale,
-            width: 3.4 * scale,
-            height: 9 * scale,
-            borderRadius: 1.7 * scale,
-          },
-        ]}
-      />
-      <View
-        style={[
-          styles.bar,
-          {
-            left: 16.3 * scale,
-            top: 8.5 * scale,
-            width: 3.4 * scale,
-            height: 19 * scale,
-            borderRadius: 1.7 * scale,
-          },
-        ]}
-      />
-      <View
-        style={[
-          styles.bar,
-          {
-            left: 23.1 * scale,
-            top: 12 * scale,
-            width: 3.4 * scale,
-            height: 12 * scale,
-            borderRadius: 1.7 * scale,
-          },
-        ]}
-      />
+      {bars.map((b, idx) => (
+        <View
+          key={idx}
+          style={[
+            styles.bar,
+            {
+              left: b.x * s,
+              top: b.y * s,
+              width: barW,
+              height: b.h * s,
+              borderRadius: barW / 2,
+              backgroundColor: b.color,
+            },
+          ]}
+        />
+      ))}
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
-    backgroundColor: '#B2E672',
+    backgroundColor: '#000000',
     position: 'relative',
     overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
   },
   bar: {
     position: 'absolute',
-    backgroundColor: '#131811',
   },
 });
